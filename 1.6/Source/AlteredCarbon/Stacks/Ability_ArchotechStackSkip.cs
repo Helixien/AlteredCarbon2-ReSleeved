@@ -38,18 +38,22 @@ namespace AlteredCarbon
             if (pawnTarget != null)
             {
                 var sourceHediff = Hediff_NeuralStack;
+                var prevPawnID = sourceHediff.NeuralData.PawnID;
                 SkipTo(CasterPawn.Faction, pawnTarget, pawn, sourceHediff.NeuralData, cooldown);
                 if (archoStackForAbility is not null)
                 {
                     Thing.allowDestroyNonDestroyable = true;
                     archoStackForAbility.Destroy();
                     Thing.allowDestroyNonDestroyable = false;
+                    var prevBody = PawnsFinder.AllMapsWorldAndTemporary_AliveOrDead.FirstOrDefault(x => x.Dead && x.thingIDNumber == prevPawnID);
+                    AlteredCarbonManager.Instance.RegisterBodyChange(prevBody, pawnTarget);
                 }
                 else
                 {
                     sourceHediff.preventSpawningStack = true;
                     pawn.health.RemoveHediff(sourceHediff);
                     sourceHediff.preventSpawningStack = false;
+                    AlteredCarbonManager.Instance.RegisterBodyChange(pawn, pawnTarget);
                     AlteredCarbonManager.Instance.deadPawns.Add(pawn);
                     pawn.GetComp<CompAbilities>().currentlyCasting = null;
                 }

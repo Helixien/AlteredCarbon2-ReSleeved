@@ -32,6 +32,7 @@ namespace PawnSnapshot
         protected List<DirectPawnRelation> relations;
         protected Dictionary<DirectPawnRelation, Pawn> otherPawnRelations;
         protected List<Pawn> relatedPawns;
+		protected List<SocialMemoryRecord> otherPawnSocialMemories;
         public List<SkillRecord> skills = new List<SkillRecord>();
 
         public BackstoryDef childhood;
@@ -139,8 +140,9 @@ namespace PawnSnapshot
 
         protected virtual bool TryCaptureExistingOriginal(Pawn pawn) => false;
 
-        public void CaptureFrom(Pawn pawn, bool captureOriginalInfo, List<string> ignoredTraitDefNames = null)
+		public void CaptureFrom(Pawn pawn, bool captureOriginalInfo, List<string> ignoredTraitDefNames = null, bool captureOthersSocialMemories = false)
         {
+            otherPawnSocialMemories = captureOthersSocialMemories ? CaptureOthersSocialMemories(pawn) : null;
             name = GetNameCopy(pawn.Name);
             this.kindDef = pawn.kindDef;
             if (pawn.playerSettings != null)
@@ -487,13 +489,13 @@ namespace PawnSnapshot
                 RestoreIdeology(pawn);
             }
 
-            RestoreThoughts(pawn);
+			RestoreThoughts(pawn, options);
             RestoreTraits(pawn, options);
 
             ResetRelationships(pawn);
             if (options.RestoreRelations)
             {
-                ApplyRelations(pawn);
+				ApplyRelations(pawn, options.ReplacedPawn);
             }
             RestoreAbilities(pawn, options);
             AssignSkills(pawn);
@@ -585,16 +587,25 @@ namespace PawnSnapshot
         {
             foreach (var rel in pawn.relations.PotentiallyRelatedPawns.ToList())
             {
-                foreach (var otherRelation in rel.relations.directRelations.ToList())
+				if (rel.relations.directRelations.RemoveAll(x => x.otherPawn == pawn && x.def != PawnRelationDefOf.Overseer) > 0)
                 {
-                    if (otherRelation.otherPawn == pawn && otherRelation.def != PawnRelationDefOf.Overseer)
-                    {
-                        rel.relations.directRelations.Remove(otherRelation);
-                    }
+					rel.relations.GainedOrLostDirectRelation();
                 }
             }
 
             var old = pawn.relations.directRelations.Where(x => x.def == PawnRelationDefOf.Overseer).ToList();
+			foreach (var relation in pawn.relations.directRelations)
+			{
+				if (relation.def != PawnRelationDefOf.Overseer && relation.otherPawn?.relations is not null
+					&& old.Any(x => x.otherPawn == relation.otherPawn) is false)
+				{
+					relation.otherPawn.relations.pawnsWithDirectRelationsWithMe.Remove(pawn);
+					relation.otherPawn.relations.GainedOrLostDirectRelation();
+				}
+			}
+
+			var stillRelatedToMe = pawn.relations.pawnsWithDirectRelationsWithMe
+				.Where(x => x.relations?.directRelations.Any(r => r.otherPawn == pawn) is true).ToList();
             pawn.relations = new Pawn_RelationsTracker(pawn)
             {
                 everSeenByPlayer = everSeenByPlayer,
@@ -604,22 +615,25 @@ namespace PawnSnapshot
                 hidePawnRelations = hidePawnRelations
             };
             pawn.relations.directRelations = old;
+			foreach (var other in stillRelatedToMe)
+			{
+				pawn.relations.pawnsWithDirectRelationsWithMe.Add(other);
+			}
         }
 
-        private void ApplyRelations(Pawn pawn)
-        {
+		private void ApplyRelations(Pawn pawn, Pawn replacedPawn)
+		{
+			if (replacedPawn?.relations is not null)
+			{
+				ReleaseCapturedRelations(replacedPawn);
+			}
             if (relations != null)
             {
                 foreach (var relation in relations)
                 {
-                    if (relation.otherPawn != null && pawn.relations.DirectRelationExists(relation.def, relation.otherPawn) is false)
+					if (relation.otherPawn?.relations is not null && relation.otherPawn != replacedPawn)
                     {
-                        pawn.relations.directRelations.Add(new DirectPawnRelation
-                        {
-                            def = relation.def,
-                            otherPawn = relation.otherPawn,
-                            startTicks = relation.startTicks,
-                        });
+						SnapshotRelationUtility.TryAddDirectRelation(pawn, relation.def, relation.otherPawn, relation.startTicks);
                     }
                 }
             }
@@ -627,17 +641,13 @@ namespace PawnSnapshot
             {
                 foreach (var relation in otherPawnRelations)
                 {
-                    if (relation.Value?.relations != null && relation.Value.relations.DirectRelationExists(relation.Key.def, pawn) is false)
+					if (relation.Value?.relations is not null && relation.Value != replacedPawn)
                     {
-                        relation.Value.relations.directRelations.Add(new DirectPawnRelation
-                        {
-                            def = relation.Key.def,
-                            otherPawn = pawn,
-                            startTicks = relation.Key.startTicks,
-                        });
+						SnapshotRelationUtility.TryAddDirectRelation(relation.Value, relation.Key.def, pawn, relation.Key.startTicks);
                     }
                 }
             }
+			RestoreOthersSocialMemories(pawn);
             if (relatedPawns != null)
             {
                 foreach (var otherPawn in relatedPawns)
@@ -645,7 +655,74 @@ namespace PawnSnapshot
                     otherPawn?.needs?.mood?.thoughts?.situational.Notify_SituationalThoughtsDirty();
                 }
             }
-        }
+			pawn.needs?.mood?.thoughts.situational.Notify_SituationalThoughtsDirty();
+		}
+
+		private List<SocialMemoryRecord> CaptureOthersSocialMemories(Pawn pawn)
+		{
+			List<SocialMemoryRecord> result = [];
+			foreach (var other in PawnsFinder.AllMapsWorldAndTemporary_Alive
+				.Concat(PawnsFinder.AllCaravansAndTravellingTransporters_Alive)
+				.Distinct())
+			{
+				if (other == pawn)
+				{
+					continue;
+				}
+				var memories = other.needs?.mood?.thoughts.memories.Memories;
+				if (memories is null)
+				{
+					continue;
+				}
+				result.AddRange(memories.Where(memory => memory is Thought_MemorySocial && memory.otherPawn == pawn).Select(memory => new SocialMemoryRecord { holder = other, memory = memory.Clone() }));
+			}
+			return result;
+		}
+
+		private void RestoreOthersSocialMemories(Pawn pawn)
+		{
+			if (otherPawnSocialMemories is null)
+			{
+				return;
+			}
+			foreach (var record in otherPawnSocialMemories)
+			{
+				if (record.holder == pawn || record.holder.Dead)
+				{
+					continue;
+				}
+				var memories = record.holder.needs?.mood?.thoughts.memories;
+				if (memories is null)
+				{
+					continue;
+				}
+				memories.TryGainMemory(record.memory.Clone(), pawn);
+			}
+		}
+
+		private void ReleaseCapturedRelations(Pawn replacedPawn)
+		{
+			if (relations is not null)
+			{
+				foreach (var relation in relations)
+				{
+					if (relation.otherPawn?.relations is not null)
+					{
+						SnapshotRelationUtility.TryRemoveDirectRelation(replacedPawn, relation.def, relation.otherPawn);
+					}
+				}
+			}
+			if (otherPawnRelations is not null)
+			{
+				foreach (var relation in otherPawnRelations)
+				{
+					if (relation.Value?.relations is not null)
+					{
+						SnapshotRelationUtility.TryRemoveDirectRelation(relation.Value, relation.Key.def, replacedPawn);
+					}
+				}
+			}
+		}
 
         private void SetStoryData(Pawn pawn)
         {
@@ -864,7 +941,7 @@ namespace PawnSnapshot
             }
         }
 
-        private void RestoreThoughts(Pawn pawn)
+		private void RestoreThoughts(Pawn pawn, PawnRestoreOptions options)
         {
             if (pawn.CanThink())
             {
@@ -878,11 +955,20 @@ namespace PawnSnapshot
                     FilterRestoredThoughts(pawn);
                     foreach (Thought_Memory thought in thoughts)
                     {
-                        if (thought is Thought_MemorySocial && thought.otherPawn == null)
+						if (thought is Thought_MemorySocial && (thought.otherPawn is null || options.RestoreSocialMemories is false))
                         {
                             continue;
                         }
-                        pawn.needs.mood.thoughts.memories.TryGainMemory(thought.Clone(), thought.otherPawn);
+						var otherPawn = ResolveCurrentPawn(thought.otherPawn);
+						if (otherPawn == pawn)
+						{
+							if (thought is Thought_MemorySocial)
+							{
+								continue;
+							}
+							otherPawn = thought.otherPawn;
+						}
+						pawn.needs.mood.thoughts.memories.TryGainMemory(thought.Clone(), otherPawn);
                     }
                 }
                 pawn.needs.mood.thoughts.situational.Notify_SituationalThoughtsDirty();
@@ -893,6 +979,8 @@ namespace PawnSnapshot
         protected virtual void FilterRestoredThoughts(Pawn pawn)
         {
         }
+
+		protected virtual Pawn ResolveCurrentPawn(Pawn pawn) => pawn;
 
         protected virtual bool CanClaimIdeoRoles(Pawn pawn) => true;
 
@@ -1073,7 +1161,7 @@ namespace PawnSnapshot
             Scribe_Collections.Look(ref traits, "traits", LookMode.Deep);
             Scribe_Collections.Look(ref skills, "skills", LookMode.Deep);
             Scribe_Collections.Look(ref relations, "otherPawnRelations", LookMode.Deep);
-            Scribe_Collections.Look(ref otherPawnRelations, "otherPawnRelations2", LookMode.Deep, LookMode.Reference, ref relationKeys, ref pawnValues);
+			Scribe_Collections.Look(ref otherPawnRelations, "otherPawnRelations2", LookMode.Deep, LookMode.Reference, ref relationKeys, ref pawnValues, saveDestroyedValues: true);
 
             Scribe_Values.Look(ref everSeenByPlayer, "everSeenByPlayer");
             Scribe_Values.Look(ref canGetRescuedThought, "canGetRescuedThought", true);
@@ -1081,6 +1169,7 @@ namespace PawnSnapshot
             Scribe_Values.Look(ref nextMarriageNameChange, "nextMarriageNameChange");
             Scribe_Values.Look(ref hidePawnRelations, "hidePawnRelations");
             Scribe_Collections.Look(ref relatedPawns, "relatedPawns", LookMode.Reference);
+			Scribe_Collections.Look(ref otherPawnSocialMemories, "otherPawnSocialMemories", LookMode.Deep);
             Scribe_Collections.Look(ref priorities, "priorities", LookMode.Def, LookMode.Value);
             Scribe_Values.Look(ref guestStatusInt, "guestStatusInt");
             Scribe_Defs.Look(ref interactionMode, "interactionMode");
@@ -1148,6 +1237,7 @@ namespace PawnSnapshot
                 relations.CleanupList();
                 otherPawnRelations.CleanupDict();
                 relatedPawns.CleanupList();
+				otherPawnSocialMemories?.RemoveAll(x => x?.holder is null || x.memory?.def is null);
                 skills.CleanupList();
                 royalTitles.CleanupList();
                 bondedThings.CleanupList();

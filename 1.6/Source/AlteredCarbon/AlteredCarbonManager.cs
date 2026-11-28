@@ -147,6 +147,31 @@ namespace AlteredCarbon
             StacksIndex[pawn.thingIDNumber] = stack;
         }
 
+		public bool suppressBodyChangeRegistration;
+
+		public void RegisterBodyChange(Pawn oldBody, Pawn newBody)
+		{
+			if (suppressBodyChangeRegistration)
+			{
+				return;
+			}
+			replacedBodies.Remove(newBody);
+			if (oldBody is not null && oldBody != newBody && (oldBody.Dead || oldBody.IsEmptySleeve()))
+			{
+				replacedBodies[oldBody] = newBody;
+			}
+		}
+
+		public Pawn GetCurrentBody(Pawn pawn)
+		{
+			var current = pawn;
+			while (current is not null && replacedBodies.TryGetValue(current, out var next))
+			{
+				current = next;
+			}
+			return current;
+		}
+
         public int GetStackGroupID(NeuralStack neuralStack)
         {
             if (neuralStack.NeuralData.stackGroupID != 0)
@@ -179,6 +204,27 @@ namespace AlteredCarbon
             Scribe_Collections.Look(ref emptySleeves, "emptySleeves", LookMode.Reference);
             Scribe_Collections.Look(ref deadPawns, "deadPawns", LookMode.Reference);
             Scribe_Collections.Look(ref stacksRelationships, "stacksRelationships", LookMode.Value, LookMode.Deep, ref stacksRelationshipsKeys, ref stacksRelationshipsValues);
+			if (Scribe.mode == LoadSaveMode.Saving)
+			{
+				foreach (var entry in replacedBodies.ToList())
+				{
+					if (entry.Value.Discarded)
+					{
+						var successor = GetCurrentBody(entry.Value);
+						if (successor != entry.Value && successor.Discarded is false)
+						{
+							replacedBodies[entry.Key] = successor;
+						}
+					}
+				}
+				replacedBodies.RemoveAll(x => x.Key.Discarded || x.Value.Discarded);
+			}
+			Scribe_Collections.Look(ref replacedBodies, "replacedBodies", LookMode.Reference, LookMode.Reference, ref replacedBodiesKeys, ref replacedBodiesValues, logNullErrors: false, saveDestroyedKeys: true, saveDestroyedValues: true);
+			if (Scribe.mode == LoadSaveMode.PostLoadInit)
+			{
+				replacedBodies ??= new Dictionary<Pawn, Pawn>();
+				replacedBodies.RemoveAll(x => x.Value is null);
+			}
             pawnsWithStacks.RemoveWhere(x => x is null || x.Destroyed);
             Instance = this;
         }
@@ -186,6 +232,10 @@ namespace AlteredCarbon
         public Dictionary<int, StackGroupData> stacksRelationships = new Dictionary<int, StackGroupData>();
         private List<int> stacksRelationshipsKeys = new List<int>();
         private List<StackGroupData> stacksRelationshipsValues = new List<StackGroupData>();
+
+		public Dictionary<Pawn, Pawn> replacedBodies = [];
+		private List<Pawn> replacedBodiesKeys = [];
+		private List<Pawn> replacedBodiesValues = [];
 
         private HashSet<Pawn> pawnsWithStacks = new HashSet<Pawn>();
         public HashSet<Pawn> PawnsWithStacks

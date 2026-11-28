@@ -521,6 +521,8 @@ namespace AlteredCarbon
 
             GetAllRelatedPawns(pawn, out HashSet<Pawn> allPotentialRelatedPawns, out Pawn oldOrigPawn);
             AC_Utils.DebugMessage(pawn.GetFullName() + " found orig pawn: " + oldOrigPawn.GetFullName() + " - pawnID: " + pawnID);
+			var registeredOrigPawn = oldOrigPawn is null || oldOrigPawn == hostPawn || oldOrigPawn.thingIDNumber == pawnID ? oldOrigPawn : null;
+			AlteredCarbonManager.Instance.RegisterBodyChange(registeredOrigPawn, pawn);
             if (oldOrigPawn != pawn)
             {
                 ReplaceOrigPawnReferences(pawn, allPotentialRelatedPawns, oldOrigPawn);
@@ -530,14 +532,10 @@ namespace AlteredCarbon
             {
                 foreach (var relation in relations)
                 {
-                    if (pawn.relations.DirectRelationExists(relation.def, relation.otherPawn) is false)
+					var otherPawn = ResolveCurrentPawn(relation.otherPawn);
+					if (otherPawn is not null)
                     {
-                        pawn.relations.directRelations.Add(new DirectPawnRelation
-                        {
-                            def = relation.def,
-                            otherPawn = relation.otherPawn,
-                            startTicks = relation.startTicks,
-                        });
+						SnapshotRelationUtility.TryAddDirectRelation(pawn, relation.def, otherPawn, relation.startTicks);
                     }
                 }
             }
@@ -546,14 +544,10 @@ namespace AlteredCarbon
                 AC_Utils.DebugMessage("OverwriteRelationships: otherPawnRelations: " + pawn.GetFullName() + " - " + otherPawnRelations.Select(x => x.Key?.def + " : " + x.Value.GetFullName()).ToStringSafeEnumerable());
                 foreach (var relation in otherPawnRelations)
                 {
-                    if (relation.Value.relations.DirectRelationExists(relation.Key.def, pawn) is false)
+					var holder = ResolveCurrentPawn(relation.Value);
+					if (holder?.relations is not null)
                     {
-                        relation.Value.relations.directRelations.Add(new DirectPawnRelation
-                        {
-                            def = relation.Key.def,
-                            otherPawn = pawn,
-                            startTicks = relation.Key.startTicks,
-                        });
+						SnapshotRelationUtility.TryAddDirectRelation(holder, relation.Key.def, pawn, relation.Key.startTicks);
                     }
                 }
             }
@@ -674,10 +668,7 @@ namespace AlteredCarbon
                 var directRelations = oldOrigPawn.relations.DirectRelations.ToList();
                 foreach (var directRelation in directRelations)
                 {
-                    oldOrigPawn.relations.directRelations.Remove(directRelation);
-                    oldOrigPawn.relations.pawnsWithDirectRelationsWithMe.Remove(directRelation.otherPawn);
-                    pawn.relations.directRelations.Add(directRelation);
-                    oldOrigPawn.relations.pawnsWithDirectRelationsWithMe.Add(directRelation.otherPawn);
+                    SnapshotRelationUtility.MoveDirectRelation(oldOrigPawn, directRelation, pawn);
                 }
             }
 
@@ -754,9 +745,7 @@ namespace AlteredCarbon
 
         private static void ReplacePawnRelations(Pawn relatedPawn, Pawn newReference, Pawn otherPawn)
         {
-            relatedPawn.relations.pawnsWithDirectRelationsWithMe.Remove(otherPawn);
-            relatedPawn.relations.pawnsWithDirectRelationsWithMe.Add(newReference);
-            foreach (var relation in relatedPawn.relations.DirectRelations)
+			foreach (var relation in relatedPawn.relations.DirectRelations.ToList())
             {
                 if (relation.def != PawnRelationDefOf.Overseer)
                 {
@@ -764,7 +753,7 @@ namespace AlteredCarbon
                     {
                         AC_Utils.DebugMessage("ReplacePawnRelations: Replacing: " + relation.def + " - old otherPawn: "
                             + relation.otherPawn.GetFullName() + " - new otherPawn: " + newReference.GetFullName());
-                        relation.otherPawn = newReference;
+                        SnapshotRelationUtility.RetargetDirectRelation(relatedPawn, relation, newReference);
                     }
                 }
             }
@@ -866,6 +855,8 @@ namespace AlteredCarbon
                 thoughts.RemoveAll(x => x.def == AC_DefOf.AC_WrongXenotype);
             }
         }
+
+		protected override Pawn ResolveCurrentPawn(Pawn pawn) => AlteredCarbonManager.Instance.GetCurrentBody(pawn);
 
         protected override bool CanClaimIdeoRoles(Pawn pawn) => IsDummyPawn(pawn) is false;
 

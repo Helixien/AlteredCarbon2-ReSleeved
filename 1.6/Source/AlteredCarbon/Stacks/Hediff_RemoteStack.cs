@@ -188,8 +188,8 @@ namespace AlteredCarbon
             AC_Utils.DebugMessage("Starting needlecasting from " + needlecastable + " to " + pawn.GetFullName());
             HediffSet_DirtyCache_Patch.looking = true;
             wasEmptySleeve = pawn.IsEmptySleeve();
-            if (pawn.jobs?.curDriver != null && pawn.jobs.curDriver.asleep is false 
-                && pawn.CurrentBed() is not Building_SleeveCasket)
+			if (pawn.jobs?.curDriver is not null && pawn.jobs.curDriver.asleep is false
+				&& pawn.CurrentBed() is not Building_SleeveCasket)
             {
                 pawn.jobs.StopAll();
             }
@@ -221,7 +221,15 @@ namespace AlteredCarbon
                 needlePawnData.CopyDataFrom(stack.NeuralData);
             }
             AC_Utils.DebugMessage("Overwriting remote pawn");
-            needlePawnData.OverwritePawn(pawn);
+			AlteredCarbonManager.Instance.suppressBodyChangeRegistration = true;
+			try
+			{
+				needlePawnData.OverwritePawn(pawn);
+			}
+			finally
+			{
+				AlteredCarbonManager.Instance.suppressBodyChangeRegistration = false;
+			}
             AC_Utils.DebugMessage("Done overwriting remote pawn");
 
             Recipe_InstallNeuralStack.ApplyThoughts(pawn, needlePawnData);
@@ -268,8 +276,16 @@ namespace AlteredCarbon
             GiveNeedlecastEndingMessage(connectStatus);
             AC_Utils.DebugMessage("Ending needlecasting from " + Source + " to " + pawn.GetFullName());
             HediffSet_DirtyCache_Patch.looking = true;
-            UpdateSourcePawn(changeGlobalData: true);
-            originalPawnData.OverwritePawn(pawn);
+			AlteredCarbonManager.Instance.suppressBodyChangeRegistration = true;
+			try
+			{
+				UpdateSourcePawn(changeGlobalData: true);
+				originalPawnData.OverwritePawn(pawn);
+			}
+			finally
+			{
+				AlteredCarbonManager.Instance.suppressBodyChangeRegistration = false;
+			}
             var source = Source;
             pawn.ownership.UnclaimAll();
             TransferOwnership(pawnOwnership, pawn.ownership);
