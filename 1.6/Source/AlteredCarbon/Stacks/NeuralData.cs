@@ -425,6 +425,7 @@ namespace AlteredCarbon
                     favoriteColor = other.favoriteColor;
                 }
             }
+            creepJoinerData = other.creepJoinerData?.Copy();
 
             isCopied = isDuplicateOperation || other.isCopied;
             diedFromCombat = other.diedFromCombat;
@@ -482,7 +483,9 @@ namespace AlteredCarbon
                 IgnoredTraitDefNames = AC_DefOf.AC_StackSavingOptions.ignoresTraits,
                 RetainExtraAbility = ability => IsPsycastAbility(ability) && sourceStack != AC_DefOf.AC_ActiveArchotechStack,
                 RetainLearnedAbility = def => IsPsycastAbility(def),
-                RestorePsycasts = sourceStack == AC_DefOf.AC_ActiveArchotechStack
+                RestorePsycasts = sourceStack == AC_DefOf.AC_ActiveArchotechStack,
+                RestoreCreepJoinerAbilities = sourceStack == AC_DefOf.AC_ActiveArchotechStack,
+                MarkCreepJoinerDuplicated = isCopied
             };
             RestoreTo(pawn, options);
             if (changeGlobalData)

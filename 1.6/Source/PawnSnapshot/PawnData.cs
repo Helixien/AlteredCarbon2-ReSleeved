@@ -110,6 +110,9 @@ namespace PawnSnapshot
         public Precept_RoleMulti precept_RoleMulti;
         public Precept_RoleSingle precept_RoleSingle;
 
+        // Anomaly
+        protected CreepJoinerData creepJoinerData;
+
         public List<ModCompatibilityEntry> modCompatibilityEntries = new List<ModCompatibilityEntry>();
 
         public HeadTypeDef headType;
@@ -379,6 +382,8 @@ namespace PawnSnapshot
                 }
             }
 
+            creepJoinerData = pawn.IsCreepJoiner ? CreepJoinerData.CaptureFrom(pawn.creepjoiner) : null;
+
             foreach (var modEntry in ModCompatibilityEntries)
             {
                 modEntry.FetchData(pawn);
@@ -475,6 +480,7 @@ namespace PawnSnapshot
             }
             PawnComponentsUtility.CreateInitialComponents(pawn);
             PawnComponentsUtility.AddAndRemoveDynamicComponents(pawn);
+            RestoreCreepJoiner(pawn, options);
             if (isFactionLeader && options.RestoreFactionLeadership && pawn.Faction != null)
             {
                 pawn.Faction.leader = pawn;
@@ -560,6 +566,35 @@ namespace PawnSnapshot
             if (beardDef != null)
             {
                 pawn.style.beardDef = beardDef;
+            }
+        }
+
+        private void RestoreCreepJoiner(Pawn pawn, PawnRestoreOptions options)
+        {
+            if (ModsConfig.AnomalyActive is false)
+            {
+                return;
+            }
+            if (creepJoinerData is null)
+            {
+                // A creep joiner tracker left on the body by its previous mind would make this pawn a creep joiner
+                // with that mind's benefit and downside. Snapshots taken before creep joiner data was stored have
+                // a creep joiner kindDef, so those keep the tracker the body has.
+                if (pawn.creepjoiner != null && pawn.kindDef is not CreepJoinerFormKindDef)
+                {
+                    pawn.creepjoiner = null;
+                }
+                return;
+            }
+            pawn.creepjoiner ??= new Pawn_CreepJoinerTracker(pawn);
+            if (pawn.kindDef is CreepJoinerFormKindDef form)
+            {
+                pawn.creepjoiner.form = form;
+            }
+            creepJoinerData.RestoreTo(pawn.creepjoiner);
+            if (options.MarkCreepJoinerDuplicated)
+            {
+                pawn.creepjoiner.duplicated = true;
             }
         }
 
@@ -854,6 +889,12 @@ namespace PawnSnapshot
                     }
                 }
             }
+            if (options.RestoreCreepJoinerAbilities && pawn.IsCreepJoiner)
+            {
+                // Vanilla grants these when the creep joiner is generated, so a new body doesn't have them yet.
+                GainAbilities(pawn, pawn.creepjoiner.benefit?.abilities);
+                GainAbilities(pawn, pawn.creepjoiner.downside?.abilities);
+            }
             var compAbilities = pawn.GetComp<VEF.Abilities.CompAbilities>();
             if (compAbilities?.LearnedAbilities != null)
             {
@@ -1077,13 +1118,28 @@ namespace PawnSnapshot
                         }
                     }
                 }
-                if (pawn.IsCreepJoiner && pawn.creepjoiner.benefit != null
-                    && pawn.creepjoiner.benefit.abilities.Contains(ability))
+                if (pawn.IsCreepJoiner)
                 {
-                    return true;
+                    if (pawn.creepjoiner.benefit?.abilities.NotNullAndContains(ability) is true
+                        || pawn.creepjoiner.downside?.abilities.NotNullAndContains(ability) is true)
+                    {
+                        return true;
+                    }
                 }
             }
             return false;
+        }
+
+        private static void GainAbilities(Pawn pawn, List<AbilityDef> abilityDefs)
+        {
+            if (abilityDefs is null)
+            {
+                return;
+            }
+            foreach (var def in abilityDefs)
+            {
+                pawn.abilities.GainAbility(def);
+            }
         }
 
         public void ChangeIdeo(Ideo newIdeo, float certainty)
@@ -1215,6 +1271,10 @@ namespace PawnSnapshot
                 Scribe_Values.Look(ref certainty, "certainty");
                 Scribe_References.Look(ref precept_RoleSingle, "precept_RoleSingle");
                 Scribe_References.Look(ref precept_RoleMulti, "precept_RoleMulti");
+            }
+            if (ModsConfig.AnomalyActive)
+            {
+                Scribe_Deep.Look(ref creepJoinerData, "creepJoinerData");
             }
 
             Scribe_Values.Look(ref psylinkLevel, "psylinkLevel");

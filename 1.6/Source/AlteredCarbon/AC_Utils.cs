@@ -1,4 +1,5 @@
 using HarmonyLib;
+using PawnSnapshot;
 using RimWorld;
 using RimWorld.Planet;
 using System;
@@ -529,6 +530,7 @@ namespace AlteredCarbon
                 {
                     form = source.creepjoiner.form
                 };
+                CreepJoinerData.CaptureFrom(source.creepjoiner).RestoreTo(clone.creepjoiner);
             }
             CopyBody(source, clone, copyAgeInfo: true, copyGenesFully: true, copyHealth: true, copyTattoos: copyTattoos);
             clone.CreateEmptySleeve(keepNaturalAbilities: true, keepPsycastAbilities: true);
@@ -857,6 +859,7 @@ namespace AlteredCarbon
             var psyfocus = pawn.psychicEntropy?.currentPsyfocus ?? 0;
             var oldAbilities = pawn.abilities?.abilities.Select(x => x.def).ToList();
             pawn.ResetInitialComponents();
+            pawn.DisableCreepJoiner();
             if (keepNaturalAbilities)
             {
                 if (oldAbilities != null)
@@ -1051,10 +1054,21 @@ namespace AlteredCarbon
         {
             pawn.health.AddHediff(AC_DefOf.AC_EmptySleeve);
             AlteredCarbonManager.Instance.emptySleeves.Add(pawn);
+            pawn.DisableCreepJoiner();
             var catatonic = pawn.GetHediff(HediffDefOf.CatatonicBreakdown);
             if (catatonic != null)
             {
                 pawn.health.RemoveHediff(catatonic);
+            }
+        }
+
+        // An empty sleeve has no mind, so a creep joiner tracker left on the body must not trigger its downside,
+        // aggressive or rejection responses. Installing a stack restores the mind's own value.
+        private static void DisableCreepJoiner(this Pawn pawn)
+        {
+            if (pawn.creepjoiner != null)
+            {
+                pawn.creepjoiner.duplicated = true;
             }
         }
 
