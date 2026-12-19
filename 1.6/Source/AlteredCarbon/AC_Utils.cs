@@ -235,7 +235,7 @@ namespace AlteredCarbon
 
         public static void PatchAll()
         {
-            harmony.PatchAll();
+            harmony.PatchAll(Assembly.GetExecutingAssembly());
         }
 
         static AC_Utils()

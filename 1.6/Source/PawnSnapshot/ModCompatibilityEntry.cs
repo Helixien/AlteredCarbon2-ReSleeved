@@ -9,17 +9,17 @@ namespace PawnSnapshot
         public ModCompatibilityEntry() { }
         public ModCompatibilityEntry(string modIdentifier)
         {
-            isActive = ModsConfig.IsActive(modIdentifier);
+            isActive = ModLister.AnyModActiveNoSuffix([modIdentifier]);
             this.modIdentifier = modIdentifier;
         }
 
         public abstract void FetchData(Pawn pawn);
-        public abstract void SetData(Pawn pawn);
+        public abstract void SetData(Pawn pawn, PawnRestoreOptions options);
         public abstract void CopyFrom(ModCompatibilityEntry other);
         public virtual void ExposeData()
         {
             Scribe_Values.Look(ref modIdentifier, "modIdentifier");
-            isActive = ModsConfig.IsActive(modIdentifier);
+            isActive = ModLister.AnyModActiveNoSuffix([modIdentifier]);
         }
     }
 }

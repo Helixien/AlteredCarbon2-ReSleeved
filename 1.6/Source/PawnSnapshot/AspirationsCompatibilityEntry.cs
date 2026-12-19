@@ -17,7 +17,7 @@ namespace PawnSnapshot
             aspirationsCompletedTicks = GetCompletedAspirations(pawn);
         }
 
-        public override void SetData(Pawn pawn)
+        public override void SetData(Pawn pawn, PawnRestoreOptions options)
         {
             if (aspirations != null)
             {

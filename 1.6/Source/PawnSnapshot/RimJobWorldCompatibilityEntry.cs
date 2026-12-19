@@ -1,5 +1,6 @@
 using RimWorld;
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using Verse;
 
@@ -8,6 +9,17 @@ namespace PawnSnapshot
     public class RimJobWorldCompatibilityEntry : ModCompatibilityEntry
     {
         private RJWData rjwData;
+
+        // A Hero must be unique per owner and listed in DesignatorsData.rjwHero. A restore that can't update
+        // other pawns and that list, such as a dummy pawn or a needlecaster's body synced while the mind is in
+        // another body, leaves the body's own Hero status as it is.
+        private static readonly HashSet<string> HeroFields =
+        [
+            nameof(RJWData.Hero),
+            nameof(RJWData.HeroOwner),
+            nameof(RJWData.Ironman),
+        ];
+
         public RimJobWorldCompatibilityEntry() { }
 
         public RimJobWorldCompatibilityEntry(string modIdentifier) : base(modIdentifier) { }
@@ -17,11 +29,11 @@ namespace PawnSnapshot
             rjwData = GetRjwData(pawn);
         }
 
-        public override void SetData(Pawn pawn)
+        public override void SetData(Pawn pawn, PawnRestoreOptions options)
         {
             if (rjwData != null)
             {
-                SetRjwData(pawn, rjwData);
+                SetRjwData(pawn, rjwData, options.ChangeGlobalState);
             }
         }
 
@@ -65,7 +77,7 @@ namespace PawnSnapshot
             return rjwData;
         }
 
-        private void SetRjwData(Pawn pawn, RJWData rjwData)
+        private void SetRjwData(Pawn pawn, RJWData rjwData, bool changeGlobalState)
         {
             try
             {
@@ -74,6 +86,10 @@ namespace PawnSnapshot
                 {
                     foreach (FieldInfo fieldInfo in typeof(RJWData).GetFields())
                     {
+                        if (!changeGlobalState && HeroFields.Contains(fieldInfo.Name))
+                        {
+                            continue;
+                        }
                         try
                         {
                             FieldInfo newField = pawnData.GetType().GetField(fieldInfo.Name);
@@ -81,23 +97,20 @@ namespace PawnSnapshot
                         }
                         catch { }
                     }
-                    if (pawnData.Hero)
+                    if (changeGlobalState)
                     {
-                        foreach (Pawn otherPawn in PawnsFinder.AllMapsCaravansAndTravellingTransporters_Alive_OfPlayerFaction)
-                        {
-                            if (otherPawn != pawn)
-                            {
-                                rjw.PawnData otherPawnData = rjw.PawnExtensions.GetRJWPawnData(otherPawn);
-                                otherPawnData.Hero = false;
-                            }
-                        }
+                        UpdateHeroDesignations(pawn);
                     }
                 }
 
                 rjw.CompRJW comp = ThingCompUtility.TryGetComp<rjw.CompRJW>(pawn);
                 if (comp != null)
                 {
-                    comp.orientation = (rjw.Orientation)(int)rjwData.orientation;
+                    // Data without an orientation keeps the body's own.
+                    if (rjwData.orientation.HasValue)
+                    {
+                        comp.orientation = (rjw.Orientation)(int)rjwData.orientation.Value;
+                    }
                     comp.NextHookupTick = rjwData.NextHookupTick;
                 }
             }
@@ -105,6 +118,67 @@ namespace PawnSnapshot
             {
                 Log.Error("Error setting RJW data: " + e.ToString());
             }
+        }
+
+        // Replaces the captured Hero status, for example with the one a pawn had before RJW cleared it on death.
+        public void SetHeroStatus(bool hero, string heroOwner, bool ironman)
+        {
+            if (rjwData == null)
+                return;
+            rjwData.Hero = hero;
+            rjwData.HeroOwner = heroOwner;
+            rjwData.Ironman = ironman;
+        }
+
+        // RJW allows one Hero per owner (each player in Multiplayer), and tracks them in DesignatorsData.rjwHero
+        // as well as the Hero flag. This keeps both in step the way RJW's own designation methods do, without
+        // calling them, since they are sync methods.
+        private static void UpdateHeroDesignations(Pawn pawn)
+        {
+            rjw.PawnData pawnData = rjw.PawnExtensions.GetRJWPawnData(pawn);
+            if (pawnData == null)
+            {
+                return;
+            }
+            if (!pawnData.Hero)
+            {
+                rjw.DesignatorsData.rjwHero.Remove(pawn);
+                return;
+            }
+
+            // The list holds every Hero RJW knows about, wherever they are. Living pawns are checked too, in case
+            // a Hero flag was set without the list, so pawns away from the maps (e.g. on a quest) are covered.
+            HashSet<Pawn> candidates = [.. rjw.DesignatorsData.rjwHero];
+            candidates.UnionWith(PawnsFinder.AllMapsWorldAndTemporary_Alive);
+            foreach (Pawn otherPawn in candidates)
+            {
+                if (otherPawn == pawn)
+                {
+                    continue;
+                }
+                rjw.PawnData otherPawnData = rjw.PawnExtensions.GetRJWPawnData(otherPawn);
+                if (otherPawnData != null && otherPawnData.Hero && SameHeroOwner(otherPawnData.HeroOwner, pawnData.HeroOwner))
+                {
+                    otherPawnData.Hero = false;
+                    rjw.DesignatorsData.rjwHero.Remove(otherPawn);
+                }
+            }
+            rjw.DesignatorsData.rjwHero.AddDistinct(pawn);
+        }
+
+        // Outside Multiplayer RJW stores "Player" as the owner, and treats a missing one the same way.
+        private static bool SameHeroOwner(string first, string second)
+        {
+            return NormalizeHeroOwner(first) == NormalizeHeroOwner(second);
+        }
+
+        private static string NormalizeHeroOwner(string owner)
+        {
+            if (owner.NullOrEmpty())
+            {
+                return "Player";
+            }
+            return owner;
         }
 
         public override void ExposeData()
@@ -115,7 +189,7 @@ namespace PawnSnapshot
 
         public override void CopyFrom(ModCompatibilityEntry other)
         {
-            rjwData = (other as RimJobWorldCompatibilityEntry).rjwData;
+            rjwData = (other as RimJobWorldCompatibilityEntry).rjwData?.Copy();
         }
     }
 }

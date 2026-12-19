@@ -29,28 +29,28 @@ namespace AlteredCarbon
 
         static ModCompatibility()
         {
-            AlienRacesIsActive = ModsConfig.IsActive("erdelf.HumanoidAlienRaces");
-            FacialAnimationsIsActive = ModsConfig.IsActive("Nals.FacialAnimation");
-            RimJobWorldIsActive = ModsConfig.IsActive("rim.job.world");
+            AlienRacesIsActive = ModLister.AnyModActiveNoSuffix(["erdelf.HumanoidAlienRaces"]);
+            FacialAnimationsIsActive = ModLister.AnyModActiveNoSuffix(["Nals.FacialAnimation"]);
+            RimJobWorldIsActive = ModLister.AnyModActiveNoSuffix(["rim.job.world"]);
             if (RimJobWorldIsActive)
             {
                 raceGroupDef_HelperType = AccessTools.TypeByName("RaceGroupDef_Helper");
                 tryGetRaceGroupDef = raceGroupDef_HelperType.GetMethods().FirstOrDefault(x => x.Name == "TryGetRaceGroupDef");
             }
-            DubsBadHygieneActive = ModsConfig.IsActive("Dubwise.DubsBadHygiene") || ModsConfig.IsActive("Dubwise.DubsBadHygiene.Lite");
-            VanillaSkillsExpandedIsActive = ModsConfig.IsActive("vanillaexpanded.skills");
+            DubsBadHygieneActive = ModLister.AnyModActiveNoSuffix(["Dubwise.DubsBadHygiene", "Dubwise.DubsBadHygiene.Lite"]);
+            VanillaSkillsExpandedIsActive = ModLister.AnyModActiveNoSuffix(["vanillaexpanded.skills"]);
             if (VanillaSkillsExpandedIsActive)
             {
                 AddVSEPassions();
             }
-            VanillaRacesExpandedAndroidIsActive = ModsConfig.IsActive("vanillaracesexpanded.android");
+            VanillaRacesExpandedAndroidIsActive = ModLister.AnyModActiveNoSuffix(["vanillaracesexpanded.android"]);
             if (VanillaRacesExpandedAndroidIsActive)
             {
                 AC_Utils.harmony.Patch(AccessTools.Method("VREAndroids.CharacterCardUtility_DoLeftSection_Patch:Prefix"),
                 new HarmonyMethod(AccessTools.Method(typeof(ModCompatibility), "CharacterCardUtility_DoLeftSection_PatchPrefix")));
             }
-            VehicleFrameworkIsActive = ModsConfig.IsActive("SmashPhil.VehicleFramework");
-            VEPsycastsIsActive = ModsConfig.IsActive("VanillaExpanded.VPsycastsE");
+            VehicleFrameworkIsActive = ModLister.AnyModActiveNoSuffix(["SmashPhil.VehicleFramework"]);
+            VEPsycastsIsActive = ModLister.AnyModActiveNoSuffix(["VanillaExpanded.VPsycastsE"]);
             if (VEPsycastsIsActive)
             {
                 VEPsycastModExtensionType = AccessTools.TypeByName("VanillaPsycastsExpanded.AbilityExtension_Psycast");
@@ -204,13 +204,34 @@ namespace AlteredCarbon
                 var comp = hediff.TryGetComp<rjw.HediffComp_SexPart>();
                 if (comp != null)
                 {
-                    var newPart = rjw.SexPartAdder.MakePart(hediff.def, to, hediff.Part);
+                    BodyPartRecord part = hediff.Part;
+                    if (part != null)
+                    {
+                        part = FindMatchingPart(to, part);
+                        if (part == null)
+                        {
+                            continue;
+                        }
+                    }
+                    var newPart = rjw.SexPartAdder.MakePart(hediff.def, to, part);
                     newPart.Severity = hediff.Severity;
                     to.health.AddHediff(newPart);
                     var comp2 = newPart.TryGetComp<rjw.HediffComp_SexPart>();
                     comp.CopyFields(comp2);
                 }
             }
+        }
+
+        // Body part records belong to one body def, so a part from another race's body is looked up by its def.
+        // Returns null when the target has no such part left.
+        private static BodyPartRecord FindMatchingPart(Pawn pawn, BodyPartRecord part)
+        {
+            var notMissingParts = pawn.health.hediffSet.GetNotMissingParts();
+            if (notMissingParts.Contains(part))
+            {
+                return part;
+            }
+            return notMissingParts.FirstOrDefault(x => x.def == part.def);
         }
 
         public static Hediff MakeRJWPart(HediffDef hediffDef, Pawn pawn, BodyPartRecord part)
@@ -271,8 +292,9 @@ namespace AlteredCarbon
                     }
                 }
             }
-            return DefDatabase<AlienRace.ThingDef_AlienRace>.AllDefs.Where(x => !excludedRaces.Contains(x))
-                .Cast<ThingDef>().OrderBy(entry => entry.LabelCap.RawText).ToList();
+            // Cast before Where, so the lambda's parameter isn't HAR's type, since HAR is optional.
+            return DefDatabase<AlienRace.ThingDef_AlienRace>.AllDefs.Cast<ThingDef>()
+                .Where(x => !excludedRaces.Contains(x)).OrderBy(entry => entry.LabelCap.RawText).ToList();
         }
 
         public static void CopyFacialFeatures(Pawn source, Pawn dest)

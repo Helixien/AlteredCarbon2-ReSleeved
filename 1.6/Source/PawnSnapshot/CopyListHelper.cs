@@ -72,6 +72,20 @@ namespace PawnSnapshot
             return (T)inst?.Invoke(obj, null);
         }
 
+        // Clone() would share the DefMap's internal list of values, so records gained by one pawn would also be
+        // added to every other pawn or snapshot with the same map.
+        public static DefMap<D, V> CopyDefMap<D, V>(this DefMap<D, V> map) where D : Def, new() where V : new()
+        {
+            if (map is null) return null;
+
+            var copy = new DefMap<D, V>();
+            foreach (var pair in map)
+            {
+                copy[pair.Key] = pair.Value;
+            }
+            return copy;
+        }
+
         public static void CopyFrom(this OutfitForcedHandler dest, OutfitForcedHandler src)
         {
             dest.ForcedApparel.Clear();

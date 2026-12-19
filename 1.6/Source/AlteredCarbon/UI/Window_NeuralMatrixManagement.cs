@@ -15,6 +15,9 @@ namespace AlteredCarbon
         public Building_NeuralMatrix matrix;
         private Vector2 scrollPosition;
         private IStackHolder selectedStack;
+        private const int DummyRefreshFrames = 60;
+        private IStackHolder refreshedStack;
+        private int refreshedFrame;
         private FilterManager<IStackHolder> filterManager;
         private List<IStackHolder> allItems, currentItems;
         private List<TabRecord> tabsList = new();
@@ -516,10 +519,14 @@ namespace AlteredCarbon
         {
             var panelRect = rect;
             var thing = selectedStack.ThingHolder;
-            var pawn = selectedStack.Pawn;
+            Pawn pawn;
             if (thing is NeuralStack stack && stack.needleCastingInto != null)
             {
                 pawn = stack.needleCastingInto.pawn;
+            }
+            else
+            {
+                pawn = GetSelectedPawn();
             }
             CreateTabs();
             TabDrawer.DrawTabs(new Rect(rect.x, rect.y + 32, rect.width, rect.height), tabsList);
@@ -564,6 +571,25 @@ namespace AlteredCarbon
             }
 
             DrawBottom(rect, panelRect);
+        }
+
+        // A stack item's Pawn rebuilds its dummy pawn on every read, and this window is drawn several times a frame.
+        // Like the ITab patches, the dummy is only rebuilt when the selection changes or after 60 frames.
+        private Pawn GetSelectedPawn()
+        {
+            if (selectedStack is not ThingWithNeuralData thingWithNeuralData)
+            {
+                return selectedStack.Pawn;
+            }
+            if (selectedStack != refreshedStack || Time.frameCount - refreshedFrame >= DummyRefreshFrames)
+            {
+                refreshedStack = selectedStack;
+                refreshedFrame = Time.frameCount;
+                return selectedStack.Pawn;
+            }
+            // Read on every pass rather than cached: it returns the current dummy and sets NeuralData.lastDummyPawn,
+            // which the character card patch needs to hide its buttons for the dummy. The left panel changes it.
+            return thingWithNeuralData.NeuralData.DummyPawn;
         }
 
         private void DrawBottom(Rect rect, Rect panelRect)

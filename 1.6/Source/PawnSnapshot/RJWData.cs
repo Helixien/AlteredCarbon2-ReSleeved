@@ -34,12 +34,15 @@ namespace PawnSnapshot
         public bool CanDesignateBreeding = false;
         public bool CanDesignateHero = false;
         public bool ShowRMB_Menu = false;
-        public bool isSlime = false;
-        public bool isDemon = false;
-        public bool oviPregnancy = false;
-        public float raceSexDrive = 1.0f;
-        public OrientationAC orientation;
+        // RJW's isSlime, isDemon, oviPregnancy and raceSexDrive aren't stored: RJW sets them from the body's race.
+        // Null when no orientation was captured (data saved before it was stored, or the pawn had no CompRJW),
+        // so restoring keeps the body's own, while a captured None is still restored.
+        public OrientationAC? orientation;
         public int NextHookupTick;
+
+        // All fields are values or strings, so a shallow copy is enough.
+        public RJWData Copy() => (RJWData)MemberwiseClone();
+
         public void ExposeData()
         {
             Scribe_Values.Look(ref Comfort, "Comfort", false, true);
@@ -59,10 +62,8 @@ namespace PawnSnapshot
             Scribe_Values.Look(ref CanDesignateBreeding, "CanDesignateBreeding", false, true);
             Scribe_Values.Look(ref CanDesignateHero, "CanDesignateHero", false, true);
             Scribe_Values.Look(ref ShowRMB_Menu, "ShowRMB_Menu", false, true);
-            Scribe_Values.Look(ref isSlime, "isSlime", false, true);
-            Scribe_Values.Look(ref isDemon, "isDemon", false, true);
-            Scribe_Values.Look(ref oviPregnancy, "oviPregnancy", false, true);
-            Scribe_Values.Look(ref raceSexDrive, "raceSexDrive", 1.0f, true);
+            Scribe_Values.Look(ref orientation, "orientation");
+            Scribe_Values.Look(ref NextHookupTick, "NextHookupTick");
         }
     }
 }

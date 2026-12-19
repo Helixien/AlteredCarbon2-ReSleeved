@@ -84,6 +84,14 @@ namespace AlteredCarbon
             AC_Utils.debug = false;
             try
             {
+                // The host's body is copied onto the dummy below, so the dummy needs the host's race (a needlecast
+                // sleeve can be another race than the mind's original one). Display-only, so it's simply remade.
+                var race = hostPawn?.def ?? OriginalRace ?? ThingDefOf.Human;
+                if (dummyPawn != null && dummyPawn.def != race)
+                {
+                    dummyPawns.Remove(dummyPawn);
+                    dummyPawn = null;
+                }
                 if (dummyPawn is null)
                 {
                     var ticks = (long)Mathf.FloorToInt(18f * 3600000f);
@@ -95,7 +103,7 @@ namespace AlteredCarbon
                     {
                         ticks = ageBiologicalTicks = hostPawn.ageTracker.AgeBiologicalTicks;
                     }
-                    var pawn = AC_Utils.CreateEmptyPawn(hostPawn?.kindDef ?? kindDef ?? PawnKindDefOf.Colonist, Faction, OriginalRace ?? ThingDefOf.Human, ticks, OriginalXenotypeDef ?? XenotypeDefOf.Baseliner, OriginalGender);
+                    var pawn = AC_Utils.CreateEmptyPawn(hostPawn?.kindDef ?? kindDef ?? PawnKindDefOf.Colonist, Faction, race, ticks, OriginalXenotypeDef ?? XenotypeDefOf.Baseliner, OriginalGender);
 
                     pawn.gender = OriginalGender;
                     dummyPawn = pawn;
@@ -254,6 +262,8 @@ namespace AlteredCarbon
             this.hostPawn = pawn;
             this.sourceStack = sourceStack ?? AC_DefOf.AC_ActiveNeuralStack;
             CaptureFrom(pawn, copyRaceGenderInfo, AC_DefOf.AC_StackSavingOptions.ignoresTraits);
+            if (pawn.Dead)
+                ApplyRecordedHeroStatus(pawn);
             if (this.sourceStack == AC_DefOf.AC_ActiveArchotechStack && canBackupPsychicStuff)
             {
                 if (pawn.HasPsylink)
@@ -388,7 +398,7 @@ namespace AlteredCarbon
             everEnslaved = other.everEnslaved;
             getRescuedThoughtOnUndownedBecauseOfPlayer = other.getRescuedThoughtOnUndownedBecauseOfPlayer;
             recruitable = other.recruitable;
-            records = other.records.Clone();
+            records = other.records.CopyDefMap();
             savedHediffs = new List<Hediff>();
             foreach (var otherHediff in other.savedHediffs)
             {
@@ -452,6 +462,17 @@ namespace AlteredCarbon
             OriginalXenotypeName = other.OriginalXenotypeName;
         }
 
+        // RJW may already have taken Hero from the dead body, so the status recorded on its stack is used instead.
+        private void ApplyRecordedHeroStatus(Pawn pawn)
+        {
+            var status = RJWHeroStatus.GetRecorded(pawn);
+            if (status == null)
+                return;
+            var entry = ModCompatibilityEntries
+                .OfType<PawnSnapshot.RimJobWorldCompatibilityEntry>().FirstOrDefault();
+            entry?.SetHeroStatus(status.hero, status.heroOwner, status.ironman);
+        }
+
         public static Pawn overwriting;
         public void OverwritePawn(Pawn pawn, bool changeGlobalData = true)
         {
@@ -485,11 +506,16 @@ namespace AlteredCarbon
                 RetainLearnedAbility = def => IsPsycastAbility(def),
                 RestorePsycasts = sourceStack == AC_DefOf.AC_ActiveArchotechStack,
                 RestoreCreepJoinerAbilities = sourceStack == AC_DefOf.AC_ActiveArchotechStack,
-                MarkCreepJoinerDuplicated = isCopied
+                MarkCreepJoinerDuplicated = isCopied,
+                ChangeGlobalState = changeGlobalData
             };
             RestoreTo(pawn, options);
             if (changeGlobalData)
             {
+                // A mind restored onto a dead body, e.g. when its sleeve dies while it's needlecasting, has its
+                // restored Hero status recorded before RJW can take it from the corpse.
+                if (pawn.Dead)
+                    RJWHeroStatus.Record(pawn);
                 OverwriteRelationships(pawn);
                 this.hostPawn = pawn;
                 this.pawnID = this.hostPawn.thingIDNumber;
@@ -522,7 +548,7 @@ namespace AlteredCarbon
                 AddCopyRelations(pawn);
             }
 
-            GetAllRelatedPawns(pawn, out HashSet<Pawn> allPotentialRelatedPawns, out Pawn oldOrigPawn);
+            GetAllRelatedPawns(pawn, out var allPotentialRelatedPawns, out var oldOrigPawn);
             AC_Utils.DebugMessage(pawn.GetFullName() + " found orig pawn: " + oldOrigPawn.GetFullName() + " - pawnID: " + pawnID);
 			var registeredOrigPawn = oldOrigPawn is null || oldOrigPawn == hostPawn || oldOrigPawn.thingIDNumber == pawnID ? oldOrigPawn : null;
 			AlteredCarbonManager.Instance.RegisterBodyChange(registeredOrigPawn, pawn);

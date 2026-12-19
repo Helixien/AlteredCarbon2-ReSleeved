@@ -31,6 +31,7 @@ namespace AlteredCarbon
     public class Hediff_NeuralStack : Hediff_Implant, IStackHolder, INeedlecastable
     {
         public Ability_ArchotechStackSkip skipAbility;
+        public RJWHeroStatus rjwHeroStatus;
         public ThingDef SourceStack
         {
             get
@@ -260,6 +261,7 @@ namespace AlteredCarbon
                 }
                 pawn.health.hediffSet.hediffs.RemoveAll(x => x.def.defName == "VPE_PsycastAbilityImplant");
                 pawn.health.hediffSet.hediffs.RemoveAll(x => x.def == HediffDefOf.PsychicAmplifier);
+                RemoveStoredPsycasts();
             }
 
             var group = NeuralData.StackGroupData;
@@ -268,6 +270,24 @@ namespace AlteredCarbon
             {
                 group.originalPawn = null;
             }
+        }
+
+        // The psycasts go with the archotech stack, which stores them. Left on the body without the psylink and VPE's
+        // psycasting hediff, they spam errors. Abilities natural to the body (e.g. from genes) stay.
+        private void RemoveStoredPsycasts()
+        {
+            if (pawn.abilities?.abilities != null)
+            {
+                foreach (var ability in pawn.abilities.abilities.ToList())
+                {
+                    if (NeuralData.CanStoreAbility(pawn, ability.def))
+                    {
+                        pawn.abilities.RemoveAbility(ability.def);
+                    }
+                }
+            }
+            var compAbilities = pawn.GetComp<VEF.Abilities.CompAbilities>();
+            compAbilities?.LearnedAbilities?.RemoveAll(x => NeuralData.CanStoreAbility(pawn, x.def));
         }
 
         public bool preventSpawningStack;
@@ -388,6 +408,7 @@ namespace AlteredCarbon
             Scribe_Deep.Look(ref skipAbility, "skipAbility");
             Scribe_References.Look(ref needleCastingInto, "needleCastingInto");
             Scribe_Defs.Look(ref savedStyle, "savedStyle");
+            Scribe_Deep.Look(ref rjwHeroStatus, "rjwHeroStatus");
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
             {
                 CreateSkipAbilityIfMissing();

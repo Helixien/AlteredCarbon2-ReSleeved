@@ -70,7 +70,14 @@
     <Publicize Include="Assembly-CSharp;VAspirE;RJW" />
   </ItemGroup>
   <Target Name="DeployToMods" AfterTargets="Build">
+    <!-- VFE - Ultratech ships its own copy of this library, so each build updates that one too. -->
+    <!-- The copy is skipped if the folder doesn't exist, so the project still builds without Ultratech's repository. -->
+    <!-- UltratechAssembliesDir is a custom MSBuild property, which works like a variable. It's defined here and used -->
+    <!-- below as $(UltratechAssembliesDir), so the path is only written once. -->
+    <PropertyGroup>
+      <UltratechAssembliesDir>$(MSBuildThisFileDirectory)..\..\..\..\VanillaFactionsExpanded-Ultratech\1.7\Assemblies\</UltratechAssembliesDir>
+    </PropertyGroup>
     <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildThisFileDirectory)..\..\Assemblies\PawnSnapshot.dll" />
-    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildThisFileDirectory)..\..\..\..\VanillaFactionsExpanded-Ultratech\1.7\Assemblies\PawnSnapshot.dll" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(UltratechAssembliesDir)PawnSnapshot.dll" Condition="Exists('$(UltratechAssembliesDir)')" />
   </Target>
 </Project>

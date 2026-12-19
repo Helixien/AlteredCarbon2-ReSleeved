@@ -278,7 +278,7 @@ namespace AlteredCarbon
                     yield return ContainingSelectionUtility.CreateSelectGizmo("CommandSelectStoredThing", "CommandSelectContainedPawnDesc", StoredPawnOrCorpse);
                 }
 
-                if (Prefs.DevMode && incubatorState == IncubatorState.Growing)
+                if (DebugSettings.ShowDevGizmos && incubatorState == IncubatorState.Growing)
                 {
                     Command_Action command_Action = new Command_Action
                     {

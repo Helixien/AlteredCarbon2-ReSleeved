@@ -14,7 +14,7 @@ namespace PawnSnapshot
             psychologyData = GetPsychologyData(pawn);
         }
 
-        public override void SetData(Pawn pawn)
+        public override void SetData(Pawn pawn, PawnRestoreOptions options)
         {
             if (psychologyData != null)
             {
@@ -34,7 +34,8 @@ namespace PawnSnapshot
                 psychologyData.romanticDrive = sexualityTracker.romanticDrive;
                 psychologyData.kinseyRating = sexualityTracker.kinseyRating;
                 psychologyData.knownSexualities = sexualityTracker.knownSexualities;
-                return psychologyData;
+                // Copied, so the snapshot doesn't share the live pawn's dictionary.
+                return psychologyData.Copy();
             }
             return null;
         }
@@ -50,7 +51,7 @@ namespace PawnSnapshot
                     romanticDrive = psychologyData.romanticDrive,
                     kinseyRating = psychologyData.kinseyRating
                 };
-                sexualityTracker.knownSexualities = psychologyData.knownSexualities;
+                sexualityTracker.knownSexualities = psychologyData.Copy().knownSexualities;
                 comp.Sexuality = sexualityTracker;
             }
         }
@@ -63,7 +64,7 @@ namespace PawnSnapshot
 
         public override void CopyFrom(ModCompatibilityEntry other)
         {
-            psychologyData = (other as PsychologyCompatibilityEntry).psychologyData.Clone();
+            psychologyData = (other as PsychologyCompatibilityEntry).psychologyData?.Copy();
         }
     }
 }

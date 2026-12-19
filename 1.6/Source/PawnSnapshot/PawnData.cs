@@ -268,7 +268,7 @@ namespace PawnSnapshot
 
             if (pawn.records != null)
             {
-                records = pawn.records.records.Clone();
+                records = pawn.records.records.CopyDefMap();
                 battleActive = pawn.records.BattleActive;
                 battleExitTick = pawn.records.LastBattleTick;
             }
@@ -326,7 +326,10 @@ namespace PawnSnapshot
                             bondedThings.Add(thing);
                         }
                     }
-                    foreach (Apparel gear in pawn.apparel?.WornApparel)
+                }
+                if (pawn.apparel != null)
+                {
+                    foreach (Apparel gear in pawn.apparel.WornApparel)
                     {
                         CompBladelinkWeapon comp = gear.TryGetComp<CompBladelinkWeapon>();
                         if (comp != null && comp.CodedPawn == pawn)
@@ -334,7 +337,10 @@ namespace PawnSnapshot
                             bondedThings.Add(gear);
                         }
                     }
-                    foreach (ThingWithComps gear in pawn.equipment?.AllEquipmentListForReading)
+                }
+                if (pawn.equipment != null)
+                {
+                    foreach (ThingWithComps gear in pawn.equipment.AllEquipmentListForReading)
                     {
                         CompBladelinkWeapon comp = gear.TryGetComp<CompBladelinkWeapon>();
                         if (comp != null && comp.CodedPawn == pawn)
@@ -342,7 +348,10 @@ namespace PawnSnapshot
                             bondedThings.Add(gear);
                         }
                     }
-                    foreach (Thing gear in pawn.inventory?.innerContainer)
+                }
+                if (pawn.inventory != null)
+                {
+                    foreach (Thing gear in pawn.inventory.innerContainer)
                     {
                         CompBladelinkWeapon comp = gear.TryGetComp<CompBladelinkWeapon>();
                         if (comp != null && comp.CodedPawn == pawn)
@@ -405,7 +414,7 @@ namespace PawnSnapshot
         static PawnData()
         {
             activeModIdentifiers = modEntryTypeMap
-                .Where(entry => ModsConfig.IsActive(entry.Key))
+                .Where(entry => ModLister.AnyModActiveNoSuffix([entry.Key]))
                 .Select(entry => entry.Key)
                 .ToList();
         }
@@ -465,6 +474,7 @@ namespace PawnSnapshot
 
         public void RestoreTo(Pawn pawn, PawnRestoreOptions options)
         {
+            RemoveStaleReferences();
             pawn.Name = GetNameCopy(name);
             if (kindDef != null)
             {
@@ -512,7 +522,7 @@ namespace PawnSnapshot
 
             foreach (var modEntry in ModCompatibilityEntries)
             {
-                modEntry.SetData(pawn);
+                modEntry.SetData(pawn, options);
             }
         }
 
@@ -720,7 +730,10 @@ namespace PawnSnapshot
 			{
 				return;
 			}
-			foreach (var record in otherPawnSocialMemories)
+			// Holder memories already matched to a record, so each one only accounts for a single record.
+			HashSet<Thought_Memory> matched = [];
+			// Youngest first, so each record takes the youngest memory that can be it and leaves older ones for older records.
+			foreach (var record in otherPawnSocialMemories.OrderBy(record => record.memory.age))
 			{
 				if (record.holder == pawn || record.holder.Dead)
 				{
@@ -729,6 +742,23 @@ namespace PawnSnapshot
 				var memories = record.holder.needs?.mood?.thoughts.memories;
 				if (memories is null)
 				{
+					continue;
+				}
+				// Skips memories the holder still has, e.g. when restoring onto the pawn they were captured from.
+				// Ages only grow, so a memory the holder had at capture is now at least as old as the captured copy.
+				// Exact ages can't be compared, since the live memory kept ageing after the capture.
+				Thought_Memory existing = null;
+				foreach (var memory in memories.Memories)
+				{
+					if (memory.otherPawn == pawn && memory.def == record.memory.def && memory.age >= record.memory.age
+						&& !matched.Contains(memory) && (existing is null || memory.age < existing.age))
+					{
+						existing = memory;
+					}
+				}
+				if (existing != null)
+				{
+					matched.Add(existing);
 					continue;
 				}
 				memories.TryGainMemory(record.memory.Clone(), pawn);
@@ -771,10 +801,77 @@ namespace PawnSnapshot
             }
             if (records != null)
             {
-                pawn.records.records = records.Clone();
+                pawn.records.records = records.CopyDefMap();
                 pawn.records.battleActive = battleActive;
                 pawn.records.battleExitTick = battleExitTick;
             }
+        }
+
+        // Vanilla removes references to deleted or discarded objects from pawns as it happens, but a snapshot never
+        // gets those notifications. They're removed here before the snapshot is saved or restored onto a pawn.
+        private void RemoveStaleReferences()
+        {
+            RemoveStaleAllowedAreas();
+            RemoveStalePolicies();
+            RemoveStaleBattle();
+            RemoveDiscardedPawns();
+            bondedThings?.RemoveAll(thing => thing.DestroyedOrNull());
+            RemoveStaleRoles();
+        }
+
+        // Deleting a policy resets it on every pawn that uses it, so the restored pawn gets the default instead.
+        private void RemoveStalePolicies()
+        {
+            if (foodPolicy != null && !Current.Game.foodRestrictionDatabase.AllFoodRestrictions.Contains(foodPolicy))
+                foodPolicy = null;
+            if (apparelPolicy != null && !Current.Game.outfitDatabase.AllOutfits.Contains(apparelPolicy))
+                apparelPolicy = null;
+            if (drugPolicy != null && !Current.Game.drugPolicyDatabase.AllPolicies.Contains(drugPolicy))
+                drugPolicy = null;
+        }
+
+        // Same as Pawn_RecordsTracker.BattleActive, which vanilla saves instead of the field. The battle log
+        // only removes battles long after they've ended, so an ended battle is cleared before it can be removed.
+        private void RemoveStaleBattle()
+        {
+            if (battleActive == null)
+                return;
+            if (battleExitTick < Find.TickManager.TicksGame)
+            {
+                battleActive = null;
+                return;
+            }
+            while (battleActive.AbsorbedBy != null)
+                battleActive = battleActive.AbsorbedBy;
+        }
+
+        // World pawn GC only keeps pawns that living pawns refer to, and discarding a pawn removes it from their
+        // relations and memories, so a snapshot can still hold pawns that are no longer part of the game.
+        private void RemoveDiscardedPawns()
+        {
+            relations?.RemoveAll(relation => relation?.otherPawn != null && relation.otherPawn.Discarded);
+            otherPawnRelations?.RemoveAll((KeyValuePair<DirectPawnRelation, Pawn> kvp) => kvp.Value != null && kvp.Value.Discarded);
+            otherPawnSocialMemories?.RemoveAll(record => record?.holder != null && record.holder.Discarded);
+            thoughts?.RemoveAll(thought => thought?.otherPawn != null && thought.otherPawn.Discarded);
+        }
+
+        // A reform can remove a role from the ideoligion, which then no longer offers it or its abilities.
+        private void RemoveStaleRoles()
+        {
+            if (precept_RoleSingle != null && (ideo == null || !ideo.PreceptsListForReading.Contains(precept_RoleSingle)))
+                precept_RoleSingle = null;
+            if (precept_RoleMulti != null && (ideo == null || !ideo.PreceptsListForReading.Contains(precept_RoleMulti)))
+                precept_RoleMulti = null;
+        }
+
+        private void RemoveStaleAllowedAreas()
+        {
+            allowedAreas?.RemoveAll((KeyValuePair<Map, Area> kvp) =>
+                kvp.Key == null
+                || kvp.Value == null
+                || !Find.Maps.Contains(kvp.Key)
+                || kvp.Value.Map != kvp.Key
+                || !kvp.Value.areaManager.areas.Contains(kvp.Value));
         }
 
         private void SetPawnSettings(Pawn pawn)
@@ -869,6 +966,12 @@ namespace PawnSnapshot
                     pawn.skills.skills.Add(newSkill);
                 }
             }
+            // Skills added since the capture (or dropped on load) would otherwise be missing, and GetSkill would return null.
+            foreach (SkillDef def in DefDatabase<SkillDef>.AllDefs)
+            {
+                if (pawn.skills.skills.Any(x => x.def == def) is false)
+                    pawn.skills.skills.Add(new SkillRecord(pawn, def));
+            }
         }
 
         private void RestoreAbilities(Pawn pawn, PawnRestoreOptions options)
@@ -911,10 +1014,17 @@ namespace PawnSnapshot
                         if (hediff_Psylink == null)
                         {
                             Hediff_Psylink_TryGiveAbilityOfLevel_Patch.suppress = true;
-                            hediff_Psylink = HediffMaker.MakeHediff(HediffDefOf.PsychicAmplifier, pawn,
-                                pawn.health.hediffSet.GetBrain()) as Hediff_Psylink;
-                            pawn.health.AddHediff(hediff_Psylink);
-                            Hediff_Psylink_TryGiveAbilityOfLevel_Patch.suppress = false;
+                            try
+                            {
+                                hediff_Psylink = HediffMaker.MakeHediff(HediffDefOf.PsychicAmplifier, pawn,
+                                    pawn.health.hediffSet.GetBrain()) as Hediff_Psylink;
+                                pawn.health.AddHediff(hediff_Psylink);
+                            }
+                            finally
+                            {
+                                // Reset even if adding throws, or later psylink levels would never grant psycasts.
+                                Hediff_Psylink_TryGiveAbilityOfLevel_Patch.suppress = false;
+                            }
                         }
                         var levelOffset = this.psylinkLevel.Value - hediff_Psylink.level;
                         hediff_Psylink.level = (int)Mathf.Clamp(hediff_Psylink.level + levelOffset, hediff_Psylink.def.minSeverity, hediff_Psylink.def.maxSeverity);
@@ -1043,10 +1153,14 @@ namespace PawnSnapshot
                     if (precept_RoleMulti != null)
                     {
                         precept_RoleMulti.chosenPawns ??= new List<IdeoRoleInstance>();
-                        precept_RoleMulti.chosenPawns.Add(new IdeoRoleInstance(precept_RoleMulti)
+                        // The pawn can already hold the role, e.g. when restoring onto the pawn it was captured from.
+                        if (precept_RoleMulti.chosenPawns.Any(x => x.pawn == pawn) is false)
                         {
-                            pawn = pawn
-                        });
+                            precept_RoleMulti.chosenPawns.Add(new IdeoRoleInstance(precept_RoleMulti)
+                            {
+                                pawn = pawn
+                            });
+                        }
                         precept_RoleMulti.FillOrUpdateAbilities();
                     }
                     if (precept_RoleSingle != null && CanClaimSingleRole(precept_RoleSingle.chosenPawn))
@@ -1161,13 +1275,12 @@ namespace PawnSnapshot
 
         public virtual void ExposeData()
         {
+            // Cleaned before saving, so references to objects that aren't in the save aren't written.
+            if (Scribe.mode == LoadSaveMode.Saving)
+                RemoveStaleReferences();
             Scribe_Deep.Look(ref name, "name", new object[0]);
             Scribe_Values.Look(ref hostilityMode, "hostilityMode");
             Scribe_Collections.Look(ref allowedAreas, "allowedAreas", LookMode.Reference, LookMode.Reference, ref allowedAreasKeys, ref allowedAreasValues);
-            if (Scribe.mode == LoadSaveMode.Saving && allowedAreas != null)
-            {
-                allowedAreas.RemoveAll((KeyValuePair<Map, Area> kvp) => kvp.Key == null || kvp.Value == null);
-            }
             if (Scribe.mode == LoadSaveMode.ResolvingCrossRefs && allowedAreas == null)
             {
                 allowedAreas = new Dictionary<Map, Area>();
@@ -1292,6 +1405,7 @@ namespace PawnSnapshot
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
             {
                 times.CleanupList();
+                allowedAreas.CleanupDict();
                 thoughts.CleanupList();
                 traits.CleanupList();
                 relations.CleanupList();

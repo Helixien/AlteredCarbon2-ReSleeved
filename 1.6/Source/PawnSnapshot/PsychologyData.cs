@@ -22,6 +22,19 @@ namespace PawnSnapshot
 
         }
 
+        // Gives the copy its own dictionary, so changes on one pawn don't leak into another.
+        public PsychologyData Copy()
+        {
+            var copy = (PsychologyData)MemberwiseClone();
+            if (knownSexualities != null)
+            {
+                copy.knownSexualities = new Dictionary<Pawn, int>(knownSexualities);
+            }
+            copy.knownSexualitiesWorkingKeys = null;
+            copy.knownSexualitiesWorkingValues = null;
+            return copy;
+        }
+
         public void ExposeData()
         {
             Scribe_Values.Look(ref this.kinseyRating, "kinseyRating", 0, false);

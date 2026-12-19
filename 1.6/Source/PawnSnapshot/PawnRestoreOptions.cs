@@ -19,6 +19,10 @@ namespace PawnSnapshot
         public bool RestoreCreepJoinerAbilities = true;
         // Disables a restored creep joiner's downside, aggressive and rejection responses, like for a vanilla duplicate.
         public bool MarkCreepJoinerDuplicated;
+        // Lets mod compatibility entries change state outside the restored pawn, such as taking a unique
+        // designation from other pawns. Off for restorations that mustn't affect other pawns, like a dummy pawn
+        // or a body kept in sync with a mind that is currently in another body.
+        public bool ChangeGlobalState = true;
 
 		public Pawn ReplacedPawn;
         public List<string> IgnoredTraitDefNames;

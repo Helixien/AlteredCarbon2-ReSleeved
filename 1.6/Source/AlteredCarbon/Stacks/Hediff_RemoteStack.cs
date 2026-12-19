@@ -14,6 +14,7 @@ namespace AlteredCarbon
         public Hediff_NeuralStack sourceHediff;
         public NeuralStack sourceStack;
         private bool wasEmptySleeve;
+        public RJWHeroStatus rjwHeroStatus;
         public INeedlecastable Source
         {
             get
@@ -165,6 +166,7 @@ namespace AlteredCarbon
             Scribe_References.Look(ref sourceHediff, "sourceHediff");
             Scribe_References.Look(ref sourceStack, "sourceStack");
             Scribe_Values.Look(ref wasEmptySleeve, "wasEmptySleeve");
+            Scribe_Deep.Look(ref rjwHeroStatus, "rjwHeroStatus");
             Scribe_Deep.Look(ref pawnOwnership, "pawnOwnership", pawn);
             if (Source is Hediff_NeuralStack stack)
             {

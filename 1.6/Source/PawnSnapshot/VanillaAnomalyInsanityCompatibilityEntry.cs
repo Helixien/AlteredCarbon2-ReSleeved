@@ -16,10 +16,14 @@ namespace PawnSnapshot
         public HashSet<Pawn> killedShamblers = new HashSet<Pawn>();
         public TraitDef rehumanizedTrait;
         public float curLevel;
+        // False when the pawn had no sanity need, or the entry was created without fetching (e.g. the mod was added
+        // to an existing save). SetData then leaves the new pawn's need alone instead of setting it to 0.
+        public bool hasData;
 
         public override void FetchData(Pawn pawn)
         {
             var need = pawn.needs?.TryGetNeed<VAEInsanity.Need_Sanity>();
+            hasData = need != null;
             if (need != null)
             {
                 shouldBeVisible = need.shouldBeVisible;
@@ -30,10 +34,10 @@ namespace PawnSnapshot
             }
         }
 
-        public override void SetData(Pawn pawn)
+        public override void SetData(Pawn pawn, PawnRestoreOptions options)
         {
             var need = pawn.needs?.TryGetNeed<VAEInsanity.Need_Sanity>();
-            if (need != null)
+            if (hasData && need != null)
             {
                 need.shouldBeVisible = shouldBeVisible;
                 need.records = records.Cast<VAEInsanity.SanityChangeRecord>().ToList();
@@ -48,6 +52,8 @@ namespace PawnSnapshot
             base.ExposeData();
             Scribe_Values.Look(ref shouldBeVisible, "shouldBeVisible");
             Scribe_Values.Look(ref curLevel, "curLevel");
+            // Entries saved before this field existed were fetched, so they default to true.
+            Scribe_Values.Look(ref hasData, "hasData", true);
             Scribe_Collections.Look(ref records, "records", LookMode.Deep);
             Scribe_Collections.Look(ref killedShamblers, "killedShamblers", LookMode.Reference);
             Scribe_Defs.Look(ref rehumanizedTrait, "rehumanizedTrait");
@@ -56,6 +62,7 @@ namespace PawnSnapshot
         public override void CopyFrom(ModCompatibilityEntry other)
         {
             var otherData = (other as VanillaAnomalyInsanityCompatibilityEntry);
+            hasData = otherData.hasData;
             curLevel = otherData.curLevel;
             shouldBeVisible = otherData.shouldBeVisible;
             records = otherData.records.CopyList();

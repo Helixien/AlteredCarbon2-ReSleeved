@@ -16,10 +16,14 @@ namespace PawnSnapshot
             romanceFactor = GetSyrTraitsRomanceFactor(pawn);
         }
 
-        public override void SetData(Pawn pawn)
+        public override void SetData(Pawn pawn, PawnRestoreOptions options)
         {
-            SetSyrTraitsSexuality(pawn, sexuality);
-            SetSyrTraitsRomanceFactor(pawn, romanceFactor);
+            // -1 means nothing was fetched (no comp, or the entry was created without fetching), so the new pawn's
+            // own values are kept.
+            if (sexuality >= 0)
+                SetSyrTraitsSexuality(pawn, sexuality);
+            if (romanceFactor >= 0f)
+                SetSyrTraitsRomanceFactor(pawn, romanceFactor);
         }
 
         private int GetSyrTraitsSexuality(Pawn pawn)
