@@ -18,24 +18,16 @@
     <PackageReference Include="Krafs.Publicizer" Version="2.*" PrivateAssets="all">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <!-- There were some issues when referencing HAR's 1.6 assemblies, since -->
+    <!-- we were referencing RW's 1.7 Unity Stubs - we need to target 1.6 .dlls, -->
+    <!-- at least until the project is built against 1.7 fully. -->
+    <PackageReference Include="Krafs.Rimworld.Ref" Version="1.6.*-*" />
     <PackageReference Include="Lib.Harmony">
       <Version>*</Version>
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <Reference Include="Assembly-CSharp">
-      <HintPath>..\..\..\..\..\Assembly-CSharp.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="RimWorld">
-      <HintPath>..\..\..\..\..\RimWorld.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityStubs">
-      <HintPath>..\..\..\..\..\UnityStubs.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
     <Reference Include="VEF">
       <HintPath>..\..\..\..\VanillaExpandedFramework\1.6\Assemblies\VEF.dll</HintPath>
       <Private>False</Private>
@@ -63,7 +55,7 @@
       <Private>False</Private>
     </Reference>
     <Reference Include="Psychology">
-      <HintPath>..\..\..\..\..\..\..\workshop\content\294100\2016263135\1.5\Assemblies\Psychology.dll</HintPath>
+      <HintPath>..\..\..\..\..\..\..\workshop\content\294100\2016263135\1.6\Assemblies\Psychology.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="VSE">

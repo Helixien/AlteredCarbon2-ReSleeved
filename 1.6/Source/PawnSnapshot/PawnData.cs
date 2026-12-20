@@ -312,6 +312,10 @@ namespace PawnSnapshot
                     endogenes = pawn.genes.Endogenes.Select(g => g.def).ToList();
                     xenogenes = pawn.genes.Xenogenes.Select(g => g.def).ToList();
                 }
+                foreach (var modEntry in ModCompatibilityEntries)
+                {
+                    modEntry.FetchBodyData(pawn);
+                }
             }
             if (ModsConfig.RoyaltyActive && pawn.royalty != null)
             {
@@ -412,7 +416,8 @@ namespace PawnSnapshot
             { "rim.job.world", typeof(RimJobWorldCompatibilityEntry) },
             { "vanillaexpanded.skills", typeof(VanillaSkillsExpandedCompatibilityEntry) },
             { "VanillaExpanded.VanillaAspirationsExpanded", typeof(AspirationsCompatibilityEntry) },
-            { "VanillaExpanded.VAnomalyEInsanity", typeof(VanillaAnomalyInsanityCompatibilityEntry) }
+            { "VanillaExpanded.VAnomalyEInsanity", typeof(VanillaAnomalyInsanityCompatibilityEntry) },
+            { "erdelf.HumanoidAlienRaces", typeof(AlienRacesCompatibilityEntry) }
         };
 
         static PawnData()
@@ -564,6 +569,17 @@ namespace PawnSnapshot
                     pawn.genes.iconDef = xenotypeIcon;
                 }
             }
+            RestoreAppearance(pawn);
+            if (beardDef != null)
+            {
+                pawn.style.beardDef = beardDef;
+            }
+        }
+
+        // Use this instead of setting the story's fields directly, since some mods store parts of the appearance
+        // themselves. HAR ignores the story's skin color, for example.
+        public void RestoreAppearance(Pawn pawn)
+        {
             if (headType != null)
             {
                 pawn.story.headType = headType;
@@ -579,9 +595,9 @@ namespace PawnSnapshot
             pawn.story.HairColor = hairColor;
             pawn.story.skinColorOverride = skinColorOverride;
             pawn.story.SkinColorBase = skinColorBase;
-            if (beardDef != null)
+            foreach (var modEntry in ModCompatibilityEntries)
             {
-                pawn.style.beardDef = beardDef;
+                modEntry.SetBodyData(pawn);
             }
         }
 

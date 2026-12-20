@@ -17,6 +17,11 @@ namespace PawnSnapshot
         public abstract void SetData(Pawn pawn, PawnRestoreOptions options);
         public abstract void CopyFrom(ModCompatibilityEntry other);
 
+        // For data that belongs to the body instead of the mind. Only called when the body is captured or restored too,
+        // so a mind that's captured again from another body keeps the data of its original one.
+        public virtual void FetchBodyData(Pawn pawn) { }
+        public virtual void SetBodyData(Pawn pawn) { }
+
         // Called before the snapshot is saved or restored onto a pawn. Entries that store references to objects that can
         // be deleted or discarded, such as pawns, should remove the ones that are no longer part of the game here.
         public virtual void RemoveStaleReferences() { }
