@@ -47,6 +47,11 @@ namespace PawnSnapshot
             }
         }
 
+        public override void RemoveStaleReferences()
+        {
+            killedShamblers?.RemoveWhere(pawn => pawn == null || pawn.Discarded);
+        }
+
         public override void ExposeData()
         {
             base.ExposeData();

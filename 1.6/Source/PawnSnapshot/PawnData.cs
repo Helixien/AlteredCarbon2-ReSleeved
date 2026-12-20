@@ -825,6 +825,15 @@ namespace PawnSnapshot
             RemoveDiscardedPawns();
             bondedThings?.RemoveAll(thing => thing.DestroyedOrNull());
             RemoveStaleRoles();
+            // The list is used directly, since the property would also create the entries this snapshot doesn't have yet.
+            if (modCompatibilityEntries != null)
+            {
+                foreach (var modEntry in modCompatibilityEntries)
+                {
+                    if (modEntry is { isActive: true })
+                        modEntry.RemoveStaleReferences();
+                }
+            }
         }
 
         // Deleting a policy resets it on every pawn that uses it, so the restored pawn gets the default instead.

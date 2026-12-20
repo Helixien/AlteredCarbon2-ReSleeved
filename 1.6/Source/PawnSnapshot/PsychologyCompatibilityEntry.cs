@@ -56,6 +56,11 @@ namespace PawnSnapshot
             }
         }
 
+        public override void RemoveStaleReferences()
+        {
+            psychologyData?.knownSexualities?.RemoveAll(kvp => kvp.Key.Discarded);
+        }
+
         public override void ExposeData()
         {
             base.ExposeData();
