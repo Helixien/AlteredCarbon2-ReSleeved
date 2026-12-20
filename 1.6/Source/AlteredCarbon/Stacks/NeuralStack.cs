@@ -108,21 +108,28 @@ namespace AlteredCarbon
                     FleckMaker.Static(this.Position, this.Map, AC_DefOf.PsycastAreaEffect, 3f);
                 }
 
-                if (hediff?.skipAbility != null && hediff.pawn.health.hediffSet.hediffs.Contains(hediff))
-                {
-                    hediff.pawn.positionInt = Position;
-                    hediff.pawn.mapIndexOrState = (sbyte)Find.Maps.IndexOf(Map);
-                }
-                else
-                {
-                    casterPawn = NeuralData.DummyPawn;
-                    casterPawn.positionInt = Position;
-                    casterPawn.mapIndexOrState = (sbyte)Find.Maps.IndexOf(Map);
-                    PawnComponentsUtility.AddComponentsForSpawn(casterPawn);
-                    PawnComponentsUtility.AddAndRemoveDynamicComponents(casterPawn);
-                    hediff = casterPawn.health.AddHediff(AC_DefOf.AC_ArchotechStack) as Hediff_NeuralStack;
-                }
+                UpdateCaster();
                 casterPawn.jobs.JobTrackerTick();
+            }
+        }
+
+        // The stack casts its skip ability through its dummy pawn. Creates the caster when it's missing, and keeps it at
+        // the stack's position.
+        private void UpdateCaster()
+        {
+            if (hediff?.skipAbility != null && hediff.pawn.health.hediffSet.hediffs.Contains(hediff))
+            {
+                hediff.pawn.positionInt = Position;
+                hediff.pawn.mapIndexOrState = (sbyte)Find.Maps.IndexOf(Map);
+            }
+            else
+            {
+                casterPawn = NeuralData.DummyPawn;
+                casterPawn.positionInt = Position;
+                casterPawn.mapIndexOrState = (sbyte)Find.Maps.IndexOf(Map);
+                PawnComponentsUtility.AddComponentsForSpawn(casterPawn);
+                PawnComponentsUtility.AddAndRemoveDynamicComponents(casterPawn);
+                hediff = casterPawn.health.AddHediff(AC_DefOf.AC_ArchotechStack) as Hediff_NeuralStack;
             }
         }
 
@@ -200,8 +207,10 @@ namespace AlteredCarbon
                     installStack.Disable("AC.AlreadyMarkedForInstalling".Translate());
                 }
                 yield return installStack;
-                if (IsArchotechStack && IsActiveStack)
+                if (IsArchotechStack && IsActiveStack && Spawned)
                 {
+                    // The stack may not have ticked yet, for example when it's selected while the game is paused.
+                    UpdateCaster();
                     hediff.pawn = NeuralData.DummyPawn;
                     hediff.skipAbility.pawn = hediff.pawn;
                     NeuralData.hostPawn = null;
