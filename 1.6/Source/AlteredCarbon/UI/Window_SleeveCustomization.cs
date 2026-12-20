@@ -1,5 +1,6 @@
 using HarmonyLib;
 using LudeonTK;
+using PawnSnapshot;
 using RimWorld;
 using System;
 using System.Collections.Generic;
@@ -115,8 +116,14 @@ namespace AlteredCarbon
         public Window_SleeveCustomization(Building_SleeveGestator sleeveGrower, Pawn pawnToClone)
         {
             this.sleeveGrower = sleeveGrower;
-            Init(pawnToClone.kindDef, pawnToClone.gender);
+            // A sleeve's kindDef can belong to another race than its body.
+            var kindDef = pawnToClone.kindDef;
+            var oldRace = kindDef.race;
+            kindDef.race = pawnToClone.def;
+            Init(kindDef, pawnToClone.gender, grantRacialAbilities: false);
+            kindDef.race = oldRace;
             AC_Utils.CopyBody(pawnToClone, curSleeve, copyGenesPartially: true);
+            AC_Utils.CopyRacialAbilities(pawnToClone, curSleeve);
             if (pawnToClone.genes.GenesListForReading.Any(x => AC_Utils.sleeveQualities.Contains(x.def)) is false)
             {
                 ApplyGeneQuality();
@@ -146,14 +153,14 @@ namespace AlteredCarbon
             absorbInputAroundWindow = true;
         }
 
-        private void Init(PawnKindDef pawnKindDef, Gender? gender = null)
+        private void Init(PawnKindDef pawnKindDef, Gender? gender = null, bool grantRacialAbilities = true)
         {
             currentPawnKindDef = pawnKindDef;
             if (!gender.HasValue)
             {
                 gender = Rand.Bool ? Gender.Male : Gender.Female;
             }
-            CreateSleeve(gender.Value);
+            CreateSleeve(gender.Value, grantRacialAbilities);
         }
 
         public override void DoWindowContents(Rect inRect)
@@ -1015,7 +1022,8 @@ namespace AlteredCarbon
             return null;
         }
 
-        private void CreateSleeve(Gender gender)
+        // A clone copies its source's racial abilities instead of being granted new ones.
+        private void CreateSleeve(Gender gender, bool grantRacialAbilities = true)
         {
             curXenogerm = null;
             if (ModCompatibility.AlienRacesIsActive)
@@ -1040,6 +1048,10 @@ namespace AlteredCarbon
             {
                 PawnGenerator.GenerateGenes(curSleeve, curSleeve.genes.xenotype,
                     new PawnGenerationRequest(currentPawnKindDef, Faction.OfPlayer));
+            }
+            if (grantRacialAbilities)
+            {
+                RacialAbilities.GrantTo(curSleeve);
             }
             curSleeve.story.hairDef ??= PawnStyleItemChooser.RandomHairFor(curSleeve);
             ApplyGeneQuality();

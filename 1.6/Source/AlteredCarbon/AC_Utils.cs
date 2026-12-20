@@ -523,7 +523,8 @@ namespace AlteredCarbon
 
         public static Pawn ClonePawn(Pawn source, bool copyTattoos = false)
         {
-            var clone = CreateEmptyPawn(source.kindDef, source.Faction, gender: source.gender);
+            // A sleeve's kindDef can belong to another race than its body, so the race is passed separately.
+            var clone = CreateEmptyPawn(source.kindDef, source.Faction, race: source.def, gender: source.gender);
             if (source.IsCreepJoiner)
             {
                 clone.creepjoiner = new Pawn_CreepJoinerTracker(clone)
@@ -571,6 +572,21 @@ namespace AlteredCarbon
                 foreach (var ability in abilities)
                 {
                     dest.abilities.GainAbility(ability.def);
+                }
+            }
+        }
+
+        public static void CopyRacialAbilities(Pawn source, Pawn dest)
+        {
+            var abilities = source.abilities?.abilities;
+            if (abilities != null)
+            {
+                foreach (var ability in abilities)
+                {
+                    if (RacialAbilities.IsRacialAbility(dest.def, ability.def))
+                    {
+                        dest.abilities.GainAbility(ability.def);
+                    }
                 }
             }
         }

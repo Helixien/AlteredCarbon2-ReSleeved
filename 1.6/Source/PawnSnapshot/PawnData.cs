@@ -1222,6 +1222,10 @@ namespace PawnSnapshot
         {
             if (def is AbilityDef ability)
             {
+                if (RacialAbilities.IsRacialAbility(pawn.def, ability))
+                {
+                    return true;
+                }
                 if (ModsConfig.BiotechActive && pawn.genes != null)
                 {
                     foreach (var gene in pawn.genes.GenesListForReading)
