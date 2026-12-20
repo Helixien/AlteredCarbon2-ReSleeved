@@ -329,6 +329,7 @@ namespace AlteredCarbon
                 forcedHandler.CopyFrom(other.forcedHandler);
             }
             drugPolicy = other.drugPolicy;
+            readingPolicy = other.readingPolicy;
             times = other.times.CopyList();
             thoughts = other.thoughts.CopyList();
             faction = other.Faction;
@@ -436,6 +437,7 @@ namespace AlteredCarbon
                 }
             }
             creepJoinerData = other.creepJoinerData?.Copy();
+            learningData = other.learningData?.Copy();
 
             isCopied = isDuplicateOperation || other.isCopied;
             diedFromCombat = other.diedFromCombat;

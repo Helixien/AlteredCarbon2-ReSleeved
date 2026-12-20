@@ -24,6 +24,7 @@ namespace PawnSnapshot
         protected ApparelPolicy apparelPolicy;
         protected OutfitForcedHandler forcedHandler;
         protected DrugPolicy drugPolicy;
+        protected ReadingPolicy readingPolicy;
 
         public Faction faction;
         public bool isFactionLeader;
@@ -113,6 +114,9 @@ namespace PawnSnapshot
         // Anomaly
         protected CreepJoinerData creepJoinerData;
 
+        // Biotech
+        protected LearningData learningData;
+
         public List<ModCompatibilityEntry> modCompatibilityEntries = new List<ModCompatibilityEntry>();
 
         public HeadTypeDef headType;
@@ -168,6 +172,7 @@ namespace PawnSnapshot
                 forcedHandler.CopyFrom(pawn.outfits.forcedHandler);
             }
             drugPolicy = pawn.drugs?.CurrentPolicy;
+            readingPolicy = pawn.reading?.CurrentPolicy;
             times = pawn.timetable?.times.CopyList();
             thoughts = pawn.needs?.mood?.thoughts?.memories?.Memories.Select(t => t.Clone()).ToList();
             faction = pawn.Faction;
@@ -392,6 +397,7 @@ namespace PawnSnapshot
             }
 
             creepJoinerData = pawn.IsCreepJoiner ? CreepJoinerData.CaptureFrom(pawn.creepjoiner) : null;
+            learningData = ModsConfig.BiotechActive ? LearningData.CaptureFrom(pawn) : null;
 
             foreach (var modEntry in ModCompatibilityEntries)
             {
@@ -519,6 +525,8 @@ namespace PawnSnapshot
             SetGuestData(pawn);
             SetPawnSettings(pawn);
             SetHediffs(pawn);
+            if (ModsConfig.BiotechActive)
+                learningData?.RestoreTo(pawn);
 
             foreach (var modEntry in ModCompatibilityEntries)
             {
@@ -828,6 +836,8 @@ namespace PawnSnapshot
                 apparelPolicy = null;
             if (drugPolicy != null && !Current.Game.drugPolicyDatabase.AllPolicies.Contains(drugPolicy))
                 drugPolicy = null;
+            if (readingPolicy != null && !Current.Game.readingPolicyDatabase.AllReadingPolicies.Contains(readingPolicy))
+                readingPolicy = null;
         }
 
         // Same as Pawn_RecordsTracker.BattleActive, which vanilla saves instead of the field. The battle log
@@ -895,6 +905,8 @@ namespace PawnSnapshot
             }
             pawn.drugs = new Pawn_DrugPolicyTracker(pawn);
             pawn.drugs.CurrentPolicy = drugPolicy;
+            pawn.reading = new Pawn_ReadingTracker(pawn);
+            pawn.reading.CurrentPolicy = readingPolicy;
             pawn.ageTracker.AgeChronologicalTicks = ageChronologicalTicks;
             pawn.timetable = new Pawn_TimetableTracker(pawn);
 
@@ -1308,6 +1320,7 @@ namespace PawnSnapshot
             Scribe_Deep.Look(ref forcedHandler, "forcedHandler");
             Scribe_References.Look(ref foodPolicy, "foodPolicy", false);
             Scribe_References.Look(ref drugPolicy, "drugPolicy", false);
+            Scribe_References.Look(ref readingPolicy, "readingPolicy", false);
 
             Scribe_Collections.Look(ref times, "times", LookMode.Def);
             Scribe_Collections.Look(ref thoughts, "thoughts", LookMode.Deep);
@@ -1392,6 +1405,10 @@ namespace PawnSnapshot
             if (ModsConfig.AnomalyActive)
             {
                 Scribe_Deep.Look(ref creepJoinerData, "creepJoinerData");
+            }
+            if (ModsConfig.BiotechActive)
+            {
+                Scribe_Deep.Look(ref learningData, "learningData");
             }
 
             Scribe_Values.Look(ref psylinkLevel, "psylinkLevel");
