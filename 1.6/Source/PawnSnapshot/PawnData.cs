@@ -176,10 +176,8 @@ namespace PawnSnapshot
             times = pawn.timetable?.times.CopyList();
             thoughts = pawn.needs?.mood?.thoughts?.memories?.Memories.Select(t => t.Clone()).ToList();
             faction = pawn.Faction;
-            if (pawn.Faction?.leader == pawn)
-            {
-                isFactionLeader = true;
-            }
+            // Assigned every time, so re-capturing a former leader into the same data clears it.
+            isFactionLeader = pawn.Faction != null && pawn.Faction.leader == pawn;
             traits = new List<Trait>();
             if (pawn.story?.traits != null)
             {
