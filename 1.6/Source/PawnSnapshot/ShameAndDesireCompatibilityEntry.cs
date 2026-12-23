@@ -13,6 +13,7 @@ namespace PawnSnapshot
         private int pendingPawnId = -1;
         public IExposable memories;
         public bool duplicate;
+        public bool HasProfile => tracks != null;
         public bool Pending => pendingPawnId != -1;
 
         public ShameAndDesireCompatibilityEntry() { }
@@ -21,7 +22,7 @@ namespace PawnSnapshot
 
         public override void FetchData(Pawn pawn)
         {
-            if (pawn.Dead)
+            if (pawn.Dead || pendingPawnId == pawn.thingIDNumber)
                 return;
 
             try
@@ -76,7 +77,10 @@ namespace PawnSnapshot
             try
             {
                 if (!ShameAndDesire.Allowed(pawn))
+                {
+                    pendingPawnId = pawn.thingIDNumber;
                     return;
+                }
 
                 var data = ShameAndDesire.For(pawn);
                 if (data == null)
@@ -102,7 +106,7 @@ namespace PawnSnapshot
         {
             var source = (ShameAndDesireCompatibilityEntry)other;
             pendingPawnId = -1;
-            memories = source.memories;
+            memories = source.memories is ICloneable stored ? (IExposable)stored.Clone() : source.memories;
             duplicate = source.duplicate;
             tracks = source.tracks;
             ladders = source.ladders;

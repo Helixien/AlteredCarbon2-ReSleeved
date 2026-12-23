@@ -57,7 +57,7 @@ namespace AlteredCarbon
                 if (!Current || t.copy && witness != owner)
                     return;
                 int who = t.Id(witness), about = t.Id(participant);
-                if (who == about)
+                if (who == about || !PartnerAllowed(t.Resolve(witness)) || !PartnerAllowed(t.Resolve(participant)))
                     return;
                 if (kind == NewsKind.Speech)
                 {
@@ -169,7 +169,7 @@ namespace AlteredCarbon
             cooldowns = Cooldowns?.Where(pair => pair.Value > Now && Includes(pair.Key, owner)).ToDictionary(x => x.Key, x => x.Value);
         }
 
-        private void RestoreNews(Transfer t)
+        private static void ClearNews(Transfer t)
         {
             var known = Known;
             for (int i = known.Count - 1; i >= 0; i--)
@@ -189,26 +189,39 @@ namespace AlteredCarbon
             var speech = SpeechCooldowns;
             foreach (var key in speech.Keys.Cast<object>().Where(k => t.Affected(Get<int>(k, "Item1")) || t.Affected(Get<int>(k, "Item2"))).ToList())
                 speech.Remove(key);
+            if (Cooldowns is { } current)
+                foreach (string key in current.Keys.Where(key => Includes(key, t.destination) || t.Move && Includes(key, t.source)).ToList())
+                    current.Remove(key);
+        }
+
+        private void RestoreNews(Transfer t)
+        {
+            ClearNews(t);
             foreach (var item in news)
                 item.Apply(t, owner);
 
             if (Cooldowns is not { } current || cooldowns == null)
                 return;
-            foreach (string key in current.Keys.Where(key => Includes(key, t.destination) || t.Move && Includes(key, t.source)).ToList())
-                current.Remove(key);
             foreach (var pair in cooldowns)
             {
-                if (pair.Value <= Now)
-                    continue;
-                var parts = pair.Key.Split('.');
-                int last = parts.Length - 1;
-                for (int i = parts.Length - KeyPeople(pair.Key); i <= last; i++)
-                    if (int.TryParse(parts[i], out var id))
-                        parts[i] = t.Id(id).ToString();
-                if (pair.Key.StartsWith("SD.Core.Wedding.") && int.Parse(parts[last - 1]) > int.Parse(parts[last]))
-                    (parts[last - 1], parts[last]) = (parts[last], parts[last - 1]);
-                current[string.Join(".", parts)] = pair.Value;
+                if (pair.Value > Now && RemapCooldown(pair.Key, t.Id) is string key)
+                    current[key] = pair.Value;
             }
+        }
+
+        private static string RemapCooldown(string key, Func<int, int> map)
+        {
+            var parts = key.Split('.');
+            int last = parts.Length - 1;
+            int count = KeyPeople(key);
+            for (int i = parts.Length - count; i <= last; i++)
+                if (int.TryParse(parts[i], out var id))
+                    parts[i] = map(id).ToString();
+            if (count == 2 && parts[last - 1] == parts[last])
+                return null;
+            if (key.StartsWith("SD.Core.Wedding.") && int.Parse(parts[last - 1]) > int.Parse(parts[last]))
+                (parts[last - 1], parts[last]) = (parts[last], parts[last - 1]);
+            return string.Join(".", parts);
         }
     }
 }

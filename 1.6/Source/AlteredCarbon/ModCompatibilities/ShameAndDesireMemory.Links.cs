@@ -3,37 +3,96 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
+using RimWorld;
 using Verse;
 
 namespace AlteredCarbon
 {
     internal sealed partial class ShameAndDesireMemory
     {
-        private static void RemapIds(List<int> ids, Transfer t)
+        private static void RemapIds(List<int> ids, Func<int, int> map, int self, int? changedId = null)
         {
-            for (int i = 0; i < ids.Count; i++)
-                ids[i] = t.Id(ids[i]);
+            if (changedId.HasValue && !ids.Contains(changedId.Value))
+                return;
+            for (int i = ids.Count - 1; i >= 0; i--)
+            {
+                int id = map(ids[i]);
+                if (id < 0 || id == self || ids.LastIndexOf(id) > i)
+                    ids.RemoveAt(i);
+                else
+                    ids[i] = id;
+            }
         }
 
-        private static string First(string key, Transfer t)
+        private static void ReconcilePartners(object data, Func<int, int> map, int self, int? changedId = null)
         {
-            int split = key.LastIndexOf(':');
-            return split >= 0 && int.TryParse(key.Substring(split + 1), out var id)
-                ? key.Substring(0, split + 1) + t.Id(id) : key;
+            var firsts = Get<List<string>>(data, "firsts");
+            for (int i = firsts.Count - 1; i >= 0; i--)
+            {
+                string key = firsts[i];
+                int split = key.LastIndexOf(':');
+                if (split < 0 || !int.TryParse(key.Substring(split + 1), out var old))
+                    continue;
+                if (changedId.HasValue && old != changedId.Value)
+                    continue;
+                int id = map(old);
+                string updated = key.Substring(0, split + 1) + id;
+                if (id < 0 || id == self || firsts.LastIndexOf(updated) > i)
+                    firsts.RemoveAt(i);
+                else
+                    firsts[i] = updated;
+            }
+
+            ReconcileRows("pairOther", "pairTier", "pairTick", true);
+            ReconcileRows("withOther", "withTold", "withTick", true);
+            ReconcileRows("badOther", "badCount", "badTick", false);
+
+            void ReconcileRows(string people, string values, string times, bool unique)
+            {
+                var ids = Get<List<int>>(data, people);
+                if (ids.Count == 0 || changedId.HasValue && !ids.Contains(changedId.Value))
+                    return;
+                var details = Get<IList>(data, values);
+                var ticks = Get<List<int>>(data, times);
+                for (int i = ids.Count - 1; i >= 0; i--)
+                {
+                    if (changedId.HasValue && ids[i] != changedId.Value)
+                        continue;
+                    int id = map(ids[i]);
+                    if (id >= 0 && id != self)
+                    {
+                        int match = unique ? ids.LastIndexOf(id) : -1;
+                        if (match <= i)
+                        {
+                            ids[i] = id;
+                            continue;
+                        }
+                        if (ticks[i] > ticks[match])
+                        {
+                            ticks[match] = ticks[i];
+                            details[match] = details[i];
+                        }
+                    }
+                    ids.RemoveAt(i);
+                    details.RemoveAt(i);
+                    ticks.RemoveAt(i);
+                }
+            }
         }
 
         private void RestoreRelationships(object data, Transfer t)
         {
-            Set(data, "firsts", firsts.ConvertAll(key => First(key, t)));
-            Set(data, "pairOther", pairOther.ConvertAll(t.Id));
+            Set(data, "firsts", new List<string>(firsts));
+            Set(data, "pairOther", new List<int>(pairOther));
             Set(data, "pairTier", new List<int>(pairTier));
             Set(data, "pairTick", new List<int>(pairTick));
-            Set(data, "withOther", withOther.ConvertAll(t.Id));
+            Set(data, "withOther", new List<int>(withOther));
             Set(data, "withTick", new List<int>(withTick));
             Set(data, "withTold", new List<bool>(withTold));
-            Set(data, "badOther", badOther.ConvertAll(t.Id));
+            Set(data, "badOther", new List<int>(badOther));
             Set(data, "badCount", new List<int>(badCount));
             Set(data, "badTick", new List<int>(badTick));
+            ReconcilePartners(data, t.Id, t.destination);
             Set(data, "missedLover", null);
             AccessTools.Method(SD("Missing"), "AfterLoad").Invoke(null, new[] { data });
 
@@ -44,7 +103,11 @@ namespace AlteredCarbon
                     continue;
                 var state = data.GetType().GetMethod("Ladder").Invoke(data, new object[] { def });
                 foreach (var key in new[] { "won", "progressWith" })
-                    Set(state, key, Get<List<int>>(saved, key).ConvertAll(t.Id));
+                {
+                    var ids = Get<List<int>>(saved, key);
+                    RemapIds(ids, t.Id, t.destination);
+                    Set(state, key, ids);
+                }
                 Set(state, "progressTick", Get<int>(saved, "progressTick"));
                 var courting = Get<Pawn>(saved, "courting");
                 if (courting != t.pawn && Allowed(courting))
@@ -83,7 +146,7 @@ namespace AlteredCarbon
                 var book = Narrative.GetMethod("For").Invoke(null, new object[] { t.pawn });
                 var entries = Get<IList>(book, "entries");
                 foreach (var page in journal)
-                    if (page.Restore(t.Resolve) is { } story)
+                    if (page.Restore(t.ResolvePartner) is { } story)
                         entries.Add(story);
             }
             AccessTools.Method(Narrative, "Changed").Invoke(null, null);
@@ -93,7 +156,8 @@ namespace AlteredCarbon
         {
             var list = Get<IList>(log, name);
             foreach (var item in records)
-                if (item.Restore(t.Resolve) is { } interaction && Get<Pawn>(interaction, "Pawn") != null)
+                if (item.Restore(t.Resolve) is { } interaction && Get<Pawn>(interaction, "Pawn") is Pawn other
+                    && PartnerAllowed(other) && PartnerAllowed(Get<Pawn>(interaction, "SexPartner")))
                     list.Add(interaction);
             AccessTools.Method(log.GetType(), "RebuildRecentInteractions").Invoke(null,
                 new object[] { list, Get<IList>(log, name + "Recent"), Now });
@@ -133,7 +197,7 @@ namespace AlteredCarbon
                     continue;
                 long key = record.pairKey;
                 int a = (int)(key >> 32), b = (int)key;
-                if (t.copy && a != owner || t.Id(a) == t.Id(b))
+                if (t.copy && a != owner || t.Id(a) == t.Id(b) || !PartnerAllowed(t.Resolve(a)) || !PartnerAllowed(t.Resolve(b)))
                     continue;
                 key = ((long)t.Id(a) << 32) | (uint)t.Id(b);
                 Set(profile, "key", key);
@@ -154,7 +218,7 @@ namespace AlteredCarbon
                 foreach (string name in names)
                     if (t.Old(Get<Pawn>(item, name)))
                     {
-                        Set(item, name, t.pawn);
+                        Set(item, name, t.Replacement);
                         changed = true;
                     }
             return changed;
@@ -167,7 +231,7 @@ namespace AlteredCarbon
                 for (int i = 0; i < list.Count; i++)
                     if (t.Old(list[i]))
                     {
-                        list[i] = t.pawn;
+                        list[i] = t.Replacement;
                         changed = true;
                     }
             return changed;
@@ -186,32 +250,55 @@ namespace AlteredCarbon
             return changed;
         }
 
+        internal static void Displace(Pawn pawn)
+        {
+            try
+            {
+                RemapOthers(new Transfer(pawn.thingIDNumber, pawn, false, clearing: true));
+                ShameAndDesire_Patch.RestoreThoughts.ForgetOccupant(pawn);
+            }
+            catch (Exception ex)
+            {
+                Log.WarningOnce("[Altered Carbon] Could not detach Shame & Desire relationships: " + ex, 5402166);
+            }
+        }
+
         private static void RemapOthers(Transfer t)
         {
             foreach (var group in new[] { "All", "Resting" })
             {
                 foreach (object data in (IEnumerable)Property(Component, group))
                 {
-                    if (t.Affected(Person(data, "pawn")))
+                    var holder = Get<Pawn>(data, "pawn");
+                    if (holder == null || t.Affected(holder.thingIDNumber))
                         continue;
 
-                    foreach (string name in new[] { "pairOther", "withOther", "badOther" })
-                        RemapIds(Get<List<int>>(data, name), t);
-                    var firsts = Get<List<string>>(data, "firsts");
-                    for (int i = 0; i < firsts.Count; i++)
-                        firsts[i] = First(firsts[i], t);
+                    RemapViews(data, t);
+                    ReconcilePartners(data, t.Redirect, holder.thingIDNumber, t.source);
                     var active = Get<object>(data, "active");
-                    Replace(active, t, "target");
-                    if (active?.GetType().Name == "Fixation_Step")
-                        RemapIds(Get<List<int>>(active, "countedWith"), t);
-                    Replace(data, t, "pendingTalkWith", "pendingTalkAbout", "missedLover");
-                    foreach (var talk in Get<IList>(data, "talksLater"))
-                        Replace(talk, t, "to", "about");
+                    if (Replace(active, t, "target") && (t.clearing || !ValidTarget(active, holder, t.pawn)))
+                    {
+                        Set(data, "active", null);
+                        SD("FixationMoments").GetMethod("ClearStage").Invoke(null, new object[] { holder });
+                    }
+                    else if (active?.GetType().Name == "Fixation_Step")
+                        RemapIds(Get<List<int>>(active, "countedWith"), t.Redirect, holder.thingIDNumber, t.source);
+
+                    if (Replace(data, t, "missedLover") && !t.clearing && !LovePartnerRelationUtility.LovePartnerRelationExists(holder, t.pawn))
+                        Set(data, "missedLover", null);
+                    if (Replace(data, t, "pendingTalkWith", "pendingTalkAbout") && t.clearing)
+                        ClearTalk(data);
+                    var waiting = Get<IList>(data, "talksLater");
+                    for (int i = waiting.Count - 1; i >= 0; i--)
+                        if (Replace(waiting[i], t, "to", "about") && t.clearing)
+                            waiting.RemoveAt(i);
+
                     foreach (var state in Get<IList>(data, "ladders"))
                     {
-                        Replace(state, t, "courting");
-                        RemapIds(Get<List<int>>(state, "won"), t);
-                        RemapIds(Get<List<int>>(state, "progressWith"), t);
+                        if (Replace(state, t, "courting") && t.clearing)
+                            Set(state, "refusals", 0);
+                        RemapIds(Get<List<int>>(state, "won"), t.Redirect, holder.thingIDNumber, t.source);
+                        RemapIds(Get<List<int>>(state, "progressWith"), t.Redirect, holder.thingIDNumber, t.source);
                     }
                 }
             }
@@ -226,37 +313,75 @@ namespace AlteredCarbon
                 if (t.Affected((int)pair.Key) || pair.Value == null)
                     continue;
                 foreach (var name in new[] { "ObserverInteractions", "ObservedInteractions" })
-                    foreach (var interaction in Get<IList>(pair.Value, name))
-                        Replace(interaction, t, "Pawn", "SexPartner");
-                Get<IDictionary>(pair.Value, "observerInteractionExpiry").Clear();
-                Get<IDictionary>(pair.Value, "observedInteractionExpiry").Clear();
+                {
+                    var list = Get<IList>(pair.Value, name);
+                    bool changed = false;
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        if (!Replace(list[i], t, "Pawn", "SexPartner"))
+                            continue;
+                        changed = true;
+                        if (t.clearing)
+                            list.RemoveAt(i);
+                    }
+                    if (!changed)
+                        continue;
+                    Get<IDictionary>(pair.Value, name == "ObserverInteractions" ? "observerInteractionExpiry" : "observedInteractionExpiry").Clear();
+                    AccessTools.Method(pair.Value.GetType(), "RebuildRecentInteractions").Invoke(null,
+                        new object[] { list, Get<IList>(pair.Value, name + "Recent"), Now });
+                }
             }
 
             foreach (var encounter in Get<IDictionary>(SD("Encounters"), "byId").Values)
             {
                 Replace(encounter, t, "receiver", "leaderThen");
-                Replace(Get<List<Pawn>>(encounter, "caughtBy"), t);
-                Replace(Get<List<Pawn>>(encounter, "forcedThen"), t);
-                foreach (var member in Get<IList>(encounter, "members"))
-                    Replace(member, t, "pawn");
+                UpdatePeople(encounter, "caughtBy", t);
+                UpdatePeople(encounter, "forcedThen", t);
+                UpdateRoles(encounter, "members", t, "pawn");
+                UpdateRoles(encounter, "said", t, "by", "to");
+                UpdateRoles(encounter, "viewings", t, "watcher");
                 foreach (var act in Get<IList>(encounter, "acts"))
                     Replace(act, t, "initiator", "partner", "seller");
-                foreach (var line in Get<IList>(encounter, "said"))
-                    Replace(line, t, "by", "to");
                 foreach (var viewing in Get<IList>(encounter, "viewings"))
                 {
-                    Replace(viewing, t, "watcher");
-                    Replace(Get<List<Pawn>>(viewing, "seen"), t);
-                    Replace(Get<List<Pawn>>(viewing, "noticedBy"), t);
+                    UpdatePeople(viewing, "seen", t);
+                    UpdatePeople(viewing, "noticedBy", t);
                 }
                 var marks = Get<HashSet<string>>(encounter, "given");
                 string prefix = t.source + ":";
                 foreach (var mark in marks.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList())
                 {
                     marks.Remove(mark);
-                    marks.Add(t.destination + mark.Substring(prefix.Length - 1));
+                    if (!t.clearing)
+                        marks.Add(t.destination + mark.Substring(prefix.Length - 1));
                 }
             }
+            RemapStored(t);
+        }
+
+        private static bool ValidTarget(object active, Pawn holder, Pawn target)
+        {
+            var def = Get<Def>(active, "def");
+            return def != null && Allowed(target)
+                && (!(Get<bool>(def, "targetsLover") || (bool)Property(active, "WithLover"))
+                    || LovePartnerRelationUtility.LovePartnerRelationExists(holder, target));
+        }
+
+        private static void UpdatePeople(object item, string name, Transfer t)
+        {
+            var people = Get<List<Pawn>>(item, name);
+            if (t.clearing)
+                people?.RemoveAll(t.Old);
+            else
+                Replace(people, t);
+        }
+
+        private static void UpdateRoles(object item, string name, Transfer t, params string[] roles)
+        {
+            var list = Get<IList>(item, name);
+            for (int i = list.Count - 1; i >= 0; i--)
+                if (Replace(list[i], t, roles) && t.clearing)
+                    list.RemoveAt(i);
         }
     }
 }

@@ -10,10 +10,11 @@ using Verse;
 
 namespace AlteredCarbon
 {
-    internal sealed partial class ShameAndDesireMemory : IExposable
+    internal sealed partial class ShameAndDesireMemory : IExposable, ICloneable
     {
         private int owner, originalOwner;
         private Progress progress;
+        private List<View> views;
         private Record active, lastEnded;
         private string pending;
         private int fixationCooldownUntil, nextFixationCheck, nextActionTick, lastActivityTick;
@@ -30,6 +31,7 @@ namespace AlteredCarbon
             Scribe_Values.Look(ref owner, "owner");
             Scribe_Values.Look(ref originalOwner, "originalOwner");
             Scribe_Deep.Look(ref progress, "progress");
+            Scribe_Collections.Look(ref views, "views", LookMode.Deep);
             Scribe_Deep.Look(ref active, "active");
             Scribe_Deep.Look(ref lastEnded, "lastEnded");
             Scribe_Values.Look(ref pending, "pending");
@@ -86,7 +88,10 @@ namespace AlteredCarbon
         private static IDictionary Pairs => (IDictionary)Property(Detection, "InteractionProfiles");
         private static IDictionary Histories => (IDictionary)Property(Detection, "PawnHistories");
         private static object Data(Pawn pawn) => Component.GetMethod("Find").Invoke(null, new object[] { pawn });
+        internal static bool Eligible(Pawn pawn) => Allowed(pawn);
         private static bool Allowed(Pawn pawn) => pawn != null && !pawn.Discarded && (bool)Gate.GetMethod("Allowed").Invoke(null, new object[] { pawn });
+        internal static bool PartnerAllowed(Pawn pawn) => pawn == null || !pawn.Discarded
+            && (bool)Gate.GetMethod("PartnerAllowed").Invoke(null, new object[] { pawn });
         private static int Now => Find.TickManager.TicksGame;
 
         private sealed class Record : IExposable
@@ -181,6 +186,21 @@ namespace AlteredCarbon
                 return copy;
             }
 
+            public Record DetachedCopy() => new()
+            {
+                value = value == null ? null : Copy(value, _ => null),
+                people = new List<int>(people),
+                pairKey = pairKey
+            };
+
+            public bool Mentions(int id) => people.Contains(id);
+
+            public void Remap(Transfer t)
+            {
+                for (int i = 0; i < people.Count; i++)
+                    people[i] = t.Redirect(people[i]);
+            }
+
             public bool HadTarget => people.Count > 1 && people[1] >= 0;
         }
 
@@ -196,7 +216,7 @@ namespace AlteredCarbon
 
         public static void Capture(ShameAndDesireCompatibilityEntry entry, Pawn pawn)
         {
-            if (entry == null || pawn.Dead || pawn.IsDummyPawn())
+            if (entry == null || entry.Pending || pawn == null || pawn.Dead || pawn.IsDummyPawn())
                 return;
             try
             {
@@ -207,7 +227,6 @@ namespace AlteredCarbon
                 if (empty)
                     entry.ClearForEmptySleeve();
 
-                Talks.GetMethod("Sync").Invoke(null, new[] { data });
                 var id = pawn.thingIDNumber;
                 var log = empty ? null : Logs[id];
                 var history = empty ? null : Histories[id];
@@ -215,6 +234,7 @@ namespace AlteredCarbon
                 {
                     owner = id,
                     progress = Progress.Capture(data),
+                    views = CaptureViews(data),
                     active = Record.Capture(Get<object>(data, "active")),
                     lastEnded = Record.Capture(Get<object>(data, "lastEnded")),
                     pending = Get<Def>(data, "pending")?.defName,
@@ -232,7 +252,7 @@ namespace AlteredCarbon
                     badOther = new(Get<List<int>>(data, "badOther")),
                     badCount = new(Get<List<int>>(data, "badCount")),
                     badTick = new(Get<List<int>>(data, "badTick")),
-                    talks = Records(data, "talksLater"),
+                    talks = CaptureTalks(data),
                     ladders = Records(data, "ladders"),
                     journal = Records(empty ? null : Journals[id], "entries"),
                     observed = Records(log, "ObserverInteractions"),
@@ -277,16 +297,21 @@ namespace AlteredCarbon
             private readonly Dictionary<int, Pawn> pawns = new();
             public readonly Pawn pawn;
             public readonly int source, destination;
-            public readonly bool copy, temporary;
+            public readonly bool copy, temporary, clearing;
+            public Pawn Replacement => clearing ? null : pawn;
+            public int Redirect(int id) => id == source ? (clearing ? -1 : destination) : id;
             public bool Move => !copy && !temporary && source != destination;
 
-            public Transfer(int source, Pawn pawn, bool copy)
+            public Transfer(int source, Pawn pawn, bool copy, bool clearing = false)
             {
                 this.source = source;
                 this.pawn = pawn;
                 this.copy = copy;
+                this.clearing = clearing;
                 destination = pawn.thingIDNumber;
                 temporary = AlteredCarbonManager.Instance.suppressBodyChangeRegistration;
+                if (clearing)
+                    return;
                 foreach (var other in PawnsFinder.AllMapsWorldAndTemporary_AliveOrDead)
                     if (other != null && !other.Discarded)
                         pawns[other.thingIDNumber] = other;
@@ -297,11 +322,20 @@ namespace AlteredCarbon
                         pawns[pair.Key.thingIDNumber] = current;
                 }
                 pawns[source] = pawn;
-                pawns[destination] = pawn;
+                if (!temporary && source != destination)
+                    pawns.Remove(destination);
+                else
+                    pawns[destination] = pawn;
             }
 
             public void BindSnapshot(int id) => pawns[id] = pawn;
             public Pawn Resolve(int id) => pawns.TryGetValue(id, out var other) ? other : null;
+            public Pawn ResolvePartner(int id)
+            {
+                var other = Resolve(id);
+                return PartnerAllowed(other) ? other : null;
+            }
+
             public int Id(int id) => Resolve(id)?.thingIDNumber ?? id;
             public bool Affected(int id) => id == destination || Move && id == source;
             public bool Old(Pawn other) => other?.thingIDNumber == source;
@@ -322,6 +356,7 @@ namespace AlteredCarbon
                 transfer.BindSnapshot(memory.owner);
                 if (memory.progress != null || memory.owner != transfer.destination)
                     (memory.progress ?? new Progress()).Restore(data);
+                memory.RestoreViews(data, transfer);
                 memory.RestoreRelationships(data, transfer);
                 memory.RestoreJournal(transfer);
                 memory.RestoreDetection(transfer);
@@ -363,7 +398,7 @@ namespace AlteredCarbon
                     || (bool)AccessTools.Method(SD("FixationSystem"), "HeadGone").Invoke(null, new[] { fixation }))
                     fixation = null;
                 else if (fixation.GetType().Name == "Fixation_Step")
-                    RemapIds(Get<List<int>>(fixation, "countedWith"), t);
+                    RemapIds(Get<List<int>>(fixation, "countedWith"), t.Id, t.destination);
             }
             Set(data, "active", fixation);
             if (fixation == null)

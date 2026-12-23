@@ -44,6 +44,14 @@ namespace AlteredCarbon
                 };
             }
 
+            public Progress DetachedCopy()
+            {
+                var copy = (Progress)MemberwiseClone();
+                copy.tracks = tracks?.ConvertAll(track => track?.DetachedCopy());
+                copy.scores = scores?.ConvertAll(score => score == null ? null : CopyListHelper.Clone(score));
+                return copy;
+            }
+
             public void Restore(object data)
             {
                 if (tracks != null)
@@ -98,6 +106,13 @@ namespace AlteredCarbon
                 talkedToday = Get<float>(state, "talkedToday"),
                 history = new List<float>(Get<List<float>>(state, "history"))
             };
+
+            public TrackHistory DetachedCopy()
+            {
+                var copy = (TrackHistory)MemberwiseClone();
+                copy.history = history == null ? null : new List<float>(history);
+                return copy;
+            }
 
             public void Restore(object state)
             {

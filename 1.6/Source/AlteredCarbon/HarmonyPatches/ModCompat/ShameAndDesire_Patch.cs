@@ -8,7 +8,7 @@ using Verse;
 namespace AlteredCarbon
 {
     [HarmonyPatch]
-    public static class ShameAndDesire_Patch
+    public static partial class ShameAndDesire_Patch
     {
         private static FieldInfo admittedPawn;
 
@@ -33,9 +33,21 @@ namespace AlteredCarbon
 
             public static void Postfix(Pawn pawn, int encounter, ref bool __result)
             {
-                if (__result || encounter == 0 || pawn == null || pawn.Dead || pawn.IsEmptySleeve() || pawn.IsDummyPawn())
+                if (encounter == 0 || pawn == null)
                     return;
+                if (Excluded(pawn))
+                {
+                    __result = false;
+                    return;
+                }
                 if (!pawn.HasNeuralStack(out _) && !(pawn.HasRemoteStack(out var remote) && remote.Needlecasted))
+                    return;
+                if (!ShameAndDesireMemory.Eligible(pawn))
+                {
+                    __result = false;
+                    return;
+                }
+                if (__result)
                     return;
 
                 var story = entryOf.Invoke(null, new object[] { pawn, encounter });
@@ -69,7 +81,7 @@ namespace AlteredCarbon
 
         private static void OnAdmitted(object data)
         {
-            if (admittedPawn.GetValue(data) is Pawn pawn && pawn != NeuralData.overwriting
+            if (!editing && !synthetic && admittedPawn.GetValue(data) is Pawn pawn && pawn != NeuralData.overwriting
                 && pawn.HasNeuralStack(out var stack) && !pawn.IsDummyPawn() && !pawn.IsEmptySleeve())
             {
                 if (Entry(stack.NeuralData) is { Pending: true } entry)
@@ -96,6 +108,9 @@ namespace AlteredCarbon
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.CopyFromPawn))]
         private static void CaptureMemories(NeuralData __instance, Pawn pawn)
         {
+            if (pawn == null || pawn.IsDummyPawn() || synthetic)
+                return;
+            RestoreThoughts.Detach(__instance);
             if (pawn.HasRemoteStack(out var remote) && remote.Needlecasted
                 && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
                 return;
@@ -106,8 +121,17 @@ namespace AlteredCarbon
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.CopyDataFrom))]
         private static void MarkDuplicate(NeuralData __instance, bool isDuplicateOperation)
         {
+            RestoreThoughts.Detach(__instance);
             if (isDuplicateOperation && Entry(__instance) is { } entry)
                 entry.duplicate = true;
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(NeuralData), "GetAllRelatedPawns")]
+        private static void KeepOriginal(NeuralData __instance, ref Pawn oldOrigPawn)
+        {
+            if (oldOrigPawn != null && !editing && !synthetic && Entry(__instance)?.duplicate == true)
+                oldOrigPawn = null;
         }
 
         [HarmonyPostfix]
@@ -122,26 +146,52 @@ namespace AlteredCarbon
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.OverwritePawn))]
         private static void StopInteractions(NeuralData __instance, Pawn pawn, bool changeGlobalData)
         {
-            if (!changeGlobalData || pawn.Dead || __instance.IsDummyPawn(pawn))
+            if (!changeGlobalData || editing || synthetic || pawn.Dead || __instance.IsDummyPawn(pawn))
                 return;
-            if (__instance.PawnID != pawn.thingIDNumber || Recipe_InstallNeuralStack.pawnToInstallStack == pawn
-                || AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
-                ShameAndDesireMemory.CancelInteractions(pawn);
+            bool temporary = AlteredCarbonManager.Instance.suppressBodyChangeRegistration;
+            if (__instance.PawnID == pawn.thingIDNumber && Recipe_InstallNeuralStack.pawnToInstallStack != pawn && !temporary)
+                return;
+
+            var entry = Entry(__instance);
+            if (!temporary && entry?.duplicate != true && __instance.hostPawn is { Dead: false } source
+                && source != pawn && !source.IsDummyPawn() && !source.IsEmptySleeve()
+                && __instance.sourceStack == AC_DefOf.AC_ActiveArchotechStack)
+                ShameAndDesireMemory.CancelInteractions(source);
+
+            ShameAndDesireMemory.CancelInteractions(pawn);
+            if (entry == null)
+                return;
+            if (!temporary && __instance.PawnID != pawn.thingIDNumber)
+                ShameAndDesireMemory.Displace(pawn);
+            if (entry.memories == null || !ShameAndDesireMemory.Eligible(pawn))
+            {
+                ShameAndDesireMemory.Vacate(pawn);
+                if (!entry.HasProfile)
+                {
+                    bool duplicate = entry.duplicate;
+                    entry.ClearForEmptySleeve();
+                    entry.duplicate = duplicate;
+                }
+            }
         }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(NeuralData), "OverwriteRelationships")]
         private static void RestoreMemories(NeuralData __instance, Pawn pawn)
         {
-            if (!__instance.IsDummyPawn(pawn) && !(__instance.host?.Destroyed == true && pawn.ParentHolder == null))
-                ShameAndDesireMemory.Restore(Entry(__instance), pawn);
+            if (editing || synthetic || __instance.IsDummyPawn(pawn))
+                return;
+            var entry = Entry(__instance);
+            ShameAndDesireMemory.Restore(entry, pawn);
+            if (entry is { duplicate: true, memories: null } && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
+                entry.duplicate = false;
         }
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(Pawn), nameof(Pawn.Kill))]
         private static void CaptureBeforeDeath(Pawn __instance)
         {
-            if (__instance.Dead || __instance.IsEmptySleeve() || __instance.IsDummyPawn())
+            if (synthetic || __instance.Dead || __instance.IsEmptySleeve() || __instance.IsDummyPawn())
                 return;
 
             if (__instance.HasNeuralStack(out var stack))
