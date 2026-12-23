@@ -412,6 +412,7 @@ namespace PawnSnapshot
         private static readonly Dictionary<string, Type> modEntryTypeMap = new Dictionary<string, Type>
         {
             { "Mlie.SYRIndividuality", typeof(IndividualityCompatibilityEntry) },
+            { "LovelyDovey.Sex.WithEuterpe", typeof(IntimacyCompatibilityEntry) },
             { "Community.Psychology.UnofficialUpdate", typeof(PsychologyCompatibilityEntry) },
             { "rim.job.world", typeof(RimJobWorldCompatibilityEntry) },
             { "vanillaexpanded.skills", typeof(VanillaSkillsExpandedCompatibilityEntry) },
