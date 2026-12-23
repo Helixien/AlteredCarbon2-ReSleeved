@@ -13,6 +13,12 @@
 All third-party mod compatibility must remain strictly optional, isolated,
 and consistent with the existing architecture of the project.
 
+### Compatibility Audits
+
+- Limit compatibility audits to static code review.
+- If a specific question requires in-game verification, explain what remains uncertain and why starting RimWorld is necessary. Ask the player for express permission and wait for approval before launching the game, including headless runs or isolated test copies.
+- Without approval, report the findings from the static review and identify any unverified behaviour.
+
 ### Architectural Requirements
 
 - Examine existing compatibility implementations before introducing new ones.
