@@ -416,6 +416,7 @@ namespace PawnSnapshot
             { "Euterpe.MilkyTitfuck", typeof(LactationExpansionCompatibilityEntry) },
             { "Community.Psychology.UnofficialUpdate", typeof(PsychologyCompatibilityEntry) },
             { "rim.job.world", typeof(RimJobWorldCompatibilityEntry) },
+            { "eagleowl.sd.core", typeof(ShameAndDesireCompatibilityEntry) },
             { "vanillaexpanded.skills", typeof(VanillaSkillsExpandedCompatibilityEntry) },
             { "VanillaExpanded.VanillaAspirationsExpanded", typeof(AspirationsCompatibilityEntry) },
             { "VanillaExpanded.VAnomalyEInsanity", typeof(VanillaAnomalyInsanityCompatibilityEntry) },
