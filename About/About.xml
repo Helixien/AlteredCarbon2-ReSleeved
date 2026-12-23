@@ -35,4 +35,7 @@
 		<li>vanillaracesexpanded.android</li>
 		<li>OskarPotocki.VFE.Megacorp</li>
 	</loadAfter>
+	<forceLoadBefore>
+		<li>OskarPotocki.VFE.Ultratech</li>
+	</forceLoadBefore>
 </ModMetaData>
