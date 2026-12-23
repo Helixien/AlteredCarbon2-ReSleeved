@@ -69,11 +69,14 @@ namespace PawnSnapshot
                     stock.SetThingForGroup(group, group.DefaultThingDef);
                 stock.SetCountForGroup(group, contraceptiveCount);
             }
-            if (!HasLevel || pawn.needs == null)
-                return;
+            if (HasLevel)
+                RestoreLevel(pawn);
+        }
 
+        public void RestoreLevel(Pawn pawn)
+        {
             var def = Intimacy;
-            if (def == null)
+            if (def == null || pawn.needs == null)
                 return;
 
             var need = pawn.needs.TryGetNeed(def);
@@ -82,10 +85,17 @@ namespace PawnSnapshot
                 pawn.needs.AddOrRemoveNeedsAsAppropriate();
                 need = pawn.needs.TryGetNeed(def);
             }
-            if (need != null)
+            else if (!HasLevel)
             {
-                need.CurLevel = level;
+                need?.SetInitialLevel();
             }
+            if (need == null)
+                return;
+
+            if (HasLevel)
+                need.CurLevel = level;
+            else
+                level = need.CurLevel;
         }
 
         public override void CopyFrom(ModCompatibilityEntry other)

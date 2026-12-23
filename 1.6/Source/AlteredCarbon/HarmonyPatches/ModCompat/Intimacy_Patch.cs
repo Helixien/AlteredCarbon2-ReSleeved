@@ -1,7 +1,9 @@
+using System;
 using System.Linq;
 using HarmonyLib;
 using PawnSnapshot;
 using Verse;
+using Verse.AI;
 
 namespace AlteredCarbon
 {
@@ -42,16 +44,67 @@ namespace AlteredCarbon
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(NeuralData), "OverwriteRelationships")]
-        private static void RestoreRejections(NeuralData __instance, Pawn pawn)
+        private static void OnMindTransfer(NeuralData __instance, Pawn pawn)
         {
             if (pawn.Dead || __instance.IsDummyPawn(pawn) || (__instance.host?.Destroyed == true && pawn.ParentHolder == null))
                 return;
 
-            if (__instance.hostPawn == pawn && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
+            if (__instance.PawnID == pawn.thingIDNumber && Recipe_InstallNeuralStack.pawnToInstallStack != pawn
+                && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
                 return;
 
-            if (Entry(__instance) is { } entry)
-                IntimacyRejections.Restore(entry, __instance, pawn);
+            CancelIntimacyJobs(pawn);
+            var entry = Entry(__instance);
+            if (entry == null)
+                return;
+
+            if (!entry.HasLevel)
+            {
+                var remote = pawn.GetRemoteStack();
+                if (remote?.sourceHediff is { } caster && caster.pawn == __instance.hostPawn
+                    && Entry(caster.NeuralData) is { HasLevel: true } stored)
+                    entry.RecoverFrom(stored, false);
+
+                if (remote?.originalPawnData != __instance)
+                    entry.RestoreLevel(pawn);
+            }
+            IntimacyRejections.Restore(entry, __instance, pawn);
+        }
+
+        private static bool IsIntimacyJob(Job job, Pawn target)
+        {
+            return job?.def?.defName switch
+            {
+                "SEX_SexLead" or "SEX_Sex" or "SEX_AskForSex" => target == null || job.targetA.Thing == target,
+                "SEX_CommsChatting" => target == null,
+                _ => false
+            };
+        }
+
+        private static void CancelIntimacyJobs(Pawn pawn)
+        {
+            CancelJobs(pawn, job => IsIntimacyJob(job, null));
+            if (pawn.Map == null)
+                return;
+
+            Predicate<Job> targetsPawn = job => IsIntimacyJob(job, pawn);
+            foreach (var other in pawn.Map.mapPawns.AllPawnsSpawned)
+            {
+                if (other != pawn)
+                    CancelJobs(other, targetsPawn);
+            }
+        }
+
+        private static void CancelJobs(Pawn pawn, Predicate<Job> matches)
+        {
+            var jobs = pawn.jobs;
+            if (jobs == null)
+                return;
+
+            if (jobs.jobQueue.Count > 0)
+                jobs.jobQueue.RemoveAll(pawn, matches);
+            if (matches(jobs.curJob))
+                jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
         }
 
         [HarmonyPrefix]
