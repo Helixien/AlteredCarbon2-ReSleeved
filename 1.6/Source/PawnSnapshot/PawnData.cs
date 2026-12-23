@@ -413,6 +413,7 @@ namespace PawnSnapshot
         {
             { "Mlie.SYRIndividuality", typeof(IndividualityCompatibilityEntry) },
             { "LovelyDovey.Sex.WithEuterpe", typeof(IntimacyCompatibilityEntry) },
+            { "Euterpe.MilkyTitfuck", typeof(LactationExpansionCompatibilityEntry) },
             { "Community.Psychology.UnofficialUpdate", typeof(PsychologyCompatibilityEntry) },
             { "rim.job.world", typeof(RimJobWorldCompatibilityEntry) },
             { "vanillaexpanded.skills", typeof(VanillaSkillsExpandedCompatibilityEntry) },
