@@ -1,4 +1,6 @@
 using System;
+using System.Reflection;
+using HarmonyLib;
 using Verse;
 
 namespace PawnSnapshot
@@ -17,8 +19,10 @@ namespace PawnSnapshot
         private WeakReference guestProfile;
         [ThreadStatic] private static Pawn reading;
         [ThreadStatic] private static object profile;
+        private string inactiveMemoriesXml;
         public IExposable memories;
         public bool duplicate;
+        public bool recoverAfterRemoval;
         public bool HasProfile => tracks != null;
         public bool Pending => pendingPawnId != -1;
         public bool QuirksPending => quirksPending;
@@ -48,7 +52,7 @@ namespace PawnSnapshot
                 var data = quirksOnly ? null : ExistingProfile(pawn);
                 if (data == null)
                 {
-                    if (!quirksPending && !pawn.Dead && !pawn.Discarded && ShameAndDesire.Allowed(pawn))
+                    if (!recoverAfterRemoval && !quirksPending && !pawn.Dead && !pawn.Discarded && ShameAndDesire.Allowed(pawn))
                     {
                         var personal = ShameAndDesire.CaptureQuirks(pawn);
                         if (!HasProfile && !string.IsNullOrEmpty(personal))
@@ -68,7 +72,7 @@ namespace PawnSnapshot
 
                 pendingPawnId = -1;
                 TrackGuest(pawn, data);
-                restoreFailed = false;
+                recoverAfterRemoval = restoreFailed = false;
                 StoreQuirks(capturedQuirks);
                 tracks = capturedTracks;
                 ladders = capturedLadders;
@@ -100,8 +104,9 @@ namespace PawnSnapshot
             guestPawnId = pendingPawnId = -1;
             guestProfile = null;
             tracks = ladders = acts = wishes = quirks = string.Empty;
-            duplicate = false;
+            recoverAfterRemoval = duplicate = false;
             memories = null;
+            inactiveMemoriesXml = null;
         }
 
         public override void SetData(Pawn pawn, PawnRestoreOptions options)
@@ -109,6 +114,7 @@ namespace PawnSnapshot
             if (tracks == null || pawn.Dead || options.IsDummyRestoration || !options.ChangeGlobalState)
                 return;
 
+            recoverAfterRemoval = false;
             Restore(pawn);
         }
 
@@ -125,7 +131,7 @@ namespace PawnSnapshot
                 guestProfile = new WeakReference(data);
         }
 
-        public bool RestoreIfPending(Pawn pawn, object data)
+        public bool RestoreIfPending(Pawn pawn, object data, bool recover = false)
         {
             if (reading == pawn || pawn.Dead || pawn.Discarded)
                 return false;
@@ -134,7 +140,7 @@ namespace PawnSnapshot
                 if (pendingPawnId != pawn.thingIDNumber)
                     return false;
             }
-            else if (guestPawnId != pawn.thingIDNumber || guestProfile?.Target == data)
+            else if (!recover && (guestPawnId != pawn.thingIDNumber || guestProfile?.Target == data))
             {
                 if (quirksPending)
                     Restore(pawn, data);
@@ -202,6 +208,8 @@ namespace PawnSnapshot
             guestPawnId = pendingPawnId = -1;
             guestProfile = null;
             memories = source.memories is ICloneable stored ? (IExposable)stored.Clone() : source.memories;
+            inactiveMemoriesXml = source.inactiveMemoriesXml;
+            recoverAfterRemoval = false;
             duplicate = source.duplicate;
             tracks = source.tracks;
             ladders = source.ladders;
@@ -226,11 +234,46 @@ namespace PawnSnapshot
             Scribe_Values.Look(ref waiting, "pendingPawnId", -1);
             if (Scribe.mode != LoadSaveMode.Saving)
                 pendingPawnId = waiting;
-            if (isActive)
+            if (Scribe.mode == LoadSaveMode.LoadingVars)
             {
-                Scribe_Deep.Look(ref memories, "memories");
-                Scribe_Values.Look(ref duplicate, "duplicate");
+                inactiveMemoriesXml = isActive ? null : InactiveMemories.Read();
+                if (!isActive)
+                    memories = null;
             }
+            if (isActive)
+                Scribe_Deep.Look(ref memories, "memories");
+            else if (Scribe.mode == LoadSaveMode.Saving && inactiveMemoriesXml != null)
+                InactiveMemories.Write(inactiveMemoriesXml);
+            Scribe_Values.Look(ref duplicate, "duplicate");
+            if (Scribe.mode == LoadSaveMode.Saving && !isActive)
+                recoverAfterRemoval = !duplicate && HasProfile && inactiveMemoriesXml != null;
+            Scribe_Values.Look(ref recoverAfterRemoval, "recoverAfterRemoval");
+            if (Scribe.mode == LoadSaveMode.LoadingVars && isActive && memories == null)
+                recoverAfterRemoval = false;
+        }
+
+        private static class InactiveMemories
+        {
+            private static readonly FieldInfo Parent = AccessTools.Field(typeof(ScribeLoader), "curXmlParent");
+            private static readonly PropertyInfo OuterXml = Parent.FieldType.GetProperty("OuterXml");
+            private static readonly FieldInfo Writer = AccessTools.Field(typeof(ScribeSaver), "writer");
+            private static readonly MethodInfo WriteRaw = Writer.FieldType.GetMethod("WriteRaw", new[] { typeof(string) });
+
+            public static string Read()
+            {
+                if (!Scribe.EnterNode("memories"))
+                    return null;
+                try
+                {
+                    return (string)OuterXml.GetValue(Parent.GetValue(Scribe.loader));
+                }
+                finally
+                {
+                    Scribe.ExitNode();
+                }
+            }
+
+            public static void Write(string xml) => WriteRaw.Invoke(Writer.GetValue(Scribe.saver), new object[] { xml });
         }
     }
 }

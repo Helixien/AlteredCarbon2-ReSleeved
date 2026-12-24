@@ -101,10 +101,17 @@ namespace AlteredCarbon
             if (entry == null)
                 return;
             bool retry = entry.RestoreFailed;
-            if (!entry.RestoreIfPending(pawn, profile))
+            bool sameOwner = entry.memories is ShameAndDesireMemory memory && memory.BelongsTo(pawn);
+            bool recover = entry.recoverAfterRemoval && !entry.duplicate;
+            if (recover && !sameOwner && !entry.Pending)
                 return;
-            bool refresh = retry && entry.memories is ShameAndDesireMemory memory && memory.BelongsTo(pawn);
-            ShameAndDesireMemory.Restore(entry, pawn, refresh, resuming: !retry);
+            if (!entry.RestoreIfPending(pawn, profile, recover && sameOwner))
+                return;
+
+            bool refresh = !recover && retry && sameOwner;
+            ShameAndDesireMemory.Restore(entry, pawn, refresh, resuming: !recover && !retry);
+            if (!entry.Pending)
+                entry.recoverAfterRemoval = false;
             if (entry.memories == null && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
                 entry.duplicate = false;
         }

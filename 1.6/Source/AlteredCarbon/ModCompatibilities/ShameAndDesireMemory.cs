@@ -325,7 +325,8 @@ namespace AlteredCarbon
                 if (!savingHost && entry.memories is ShameAndDesireMemory installed && installed.BelongsTo(pawn)
                     && !entry.duplicate && !pawn.IsEmptySleeve() && Allowed(pawn) && Data(pawn) == null)
                 {
-                    installed.CaptureWorld(keepMissing: true);
+                    if (!entry.recoverAfterRemoval)
+                        installed.CaptureWorld(keepMissing: true);
                     return;
                 }
                 if (entry.Pending)

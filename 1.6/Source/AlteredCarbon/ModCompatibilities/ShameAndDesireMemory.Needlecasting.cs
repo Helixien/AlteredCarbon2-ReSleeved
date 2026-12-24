@@ -109,8 +109,10 @@ namespace AlteredCarbon
                             if (slot < records[0].People.Count && records[0].People[slot] == owner)
                                 records[0].People[slot] = remote.pawn.thingIDNumber;
                 }
-                if (session.pages.Count > 0)
-                    (deferred ??= new()).AddRange(session.pages);
+                foreach (var page in session.pages)
+                    if (deferred == null || !deferred.Any(saved => saved.holder == page.holder && saved.tick == page.tick
+                        && saved.encounter == page.encounter && saved.slots.SequenceEqual(page.slots)))
+                        (deferred ??= new()).Add(page.Copy());
             }
             else if (previous != null)
             {
@@ -125,7 +127,7 @@ namespace AlteredCarbon
             public bool independent, returned;
             public Contact personal;
             public List<DeferredPage> personalPages = new();
-            public readonly List<DeferredPage> pages = new();
+            public List<DeferredPage> pages = new();
             public HashSet<int> hostScenes = new(), casterScenes = new();
             public HashSet<string> retained = new();
             public List<Contact> contacts = new();
@@ -139,6 +141,9 @@ namespace AlteredCarbon
                 Scribe_Values.Look(ref returned, "returned");
                 Scribe_Deep.Look(ref personal, "personal");
                 Scribe_Collections.Look(ref personalPages, "personalPages", LookMode.Deep);
+                if (Scribe.mode != LoadSaveMode.Saving || pages.Count > 0)
+                    Scribe_Collections.Look(ref pages, "returnPages", LookMode.Deep);
+                pages ??= new();
                 Scribe_Values.Look(ref started, "started");
                 Scribe_Collections.Look(ref hostScenes, "hostScenes", LookMode.Value);
                 Scribe_Collections.Look(ref casterScenes, "casterScenes", LookMode.Value);
@@ -206,6 +211,10 @@ namespace AlteredCarbon
                     if (destination >= 0)
                         retained.Add(destination + ":" + key.Substring(prefix.Length));
                 }
+                pages.RemoveAll(page => destination < 0 && page.holder == source);
+                foreach (var page in pages)
+                    if (page.holder == source)
+                        page.holder = destination;
                 contacts.RemoveAll(contact => destination < 0 && contact.holder == source);
                 foreach (var contact in contacts)
                     if (contact.holder == source)
@@ -221,6 +230,7 @@ namespace AlteredCarbon
                 anchors = new(anchors),
                 personal = personal?.Copy(),
                 personalPages = personalPages.ConvertAll(page => page.Copy()),
+                pages = pages.ConvertAll(page => page.Copy()),
                 started = started,
                 hostScenes = new(hostScenes),
                 casterScenes = new(casterScenes),

@@ -66,31 +66,32 @@ namespace AlteredCarbon
             }
         }
 
-        private static void SnapshotGuest(Hediff_NeuralStack stack)
+        private static void SnapshotInstalledProfile(Hediff_NeuralStack stack)
         {
             var pawn = stack.pawn;
             if (pawn == null || pawn.Dead || pawn.Discarded || editing || Excluded(pawn)
                 || pawn == NeuralData.overwriting || stack.needleCastingInto?.Needlecasted == true
+                || pawn.HasRemoteStack(out var remote) && remote.Needlecasted
                 || InstalledEntry(stack) is not { duplicate: false } entry)
                 return;
             var profile = ShameAndDesireCompatibilityEntry.ExistingProfile(pawn);
-            if (profile != null && (!entry.HasProfile || (bool)ShameAndDesireMemory.Property(profile, "Frozen")))
+            if (profile != null)
             {
                 entry.FetchData(pawn);
                 ShameAndDesireMemory.Capture(entry, pawn);
                 return;
             }
             entry.RefreshQuirks(pawn);
-            if (profile == null && entry.memories is ShameAndDesireMemory memory && memory.BelongsTo(pawn))
+            if (entry.memories is ShameAndDesireMemory memory && memory.BelongsTo(pawn))
                 ShameAndDesireMemory.Capture(entry, pawn);
         }
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(Hediff_NeuralStack), nameof(Hediff_NeuralStack.ExposeData))]
-        private static void SaveGuest(Hediff_NeuralStack __instance)
+        private static void SaveInstalledProfile(Hediff_NeuralStack __instance)
         {
             if (Scribe.mode == LoadSaveMode.Saving)
-                SnapshotGuest(__instance);
+                SnapshotInstalledProfile(__instance);
         }
 
         [HarmonyPatch]
@@ -104,7 +105,7 @@ namespace AlteredCarbon
                 var guests = ShameAndDesireMemory.Get<System.Collections.IDictionary>(__instance, "guests");
                 foreach (Pawn pawn in guests.Keys)
                     if (!pawn.Spawned && pawn.HasNeuralStack(out var stack))
-                        SnapshotGuest(stack);
+                        SnapshotInstalledProfile(stack);
             }
         }
 
@@ -133,7 +134,7 @@ namespace AlteredCarbon
                 if (stack.needleCastingInto?.Needlecasted == true)
                     return false;
                 if (!editing && pawn != NeuralData.overwriting && InstalledEntry(stack) is { } entry
-                    && (entry.Pending || entry.QuirksPending))
+                    && (entry.Pending || entry.QuirksPending || entry.recoverAfterRemoval))
                 {
                     RestorePending(pawn, entry, data);
                     return !entry.Pending;
