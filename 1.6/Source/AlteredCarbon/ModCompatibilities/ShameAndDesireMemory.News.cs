@@ -196,18 +196,68 @@ namespace AlteredCarbon
 
         private void RestoreNews(Transfer t)
         {
-            ClearNews(t);
-            foreach (var item in news)
-                item.Apply(t, owner);
+            bool casterReturning = t.temporary && ShameAndDesire_Patch.Returning?.Source is Hediff_NeuralStack source
+                && source.pawn == t.pawn;
+            var records = new List<News>();
+            var timers = new Dictionary<string, int>();
+            if (!t.copy && (t.Move || t.source == t.destination && (!t.temporary || casterReturning)))
+                IncludeLive(t.source);
 
-            if (Cooldowns is not { } current || cooldowns == null)
-                return;
-            foreach (var pair in cooldowns)
+            foreach (var item in news)
+                if (item != null && (!t.copy || item.witness == owner))
+                    records.Add(item);
+            IncludeTimers(cooldowns);
+
+            var latest = records.Where(item => item.Current)
+                .GroupBy(item => (item.kind, t.Id(item.witness), t.Id(item.participant), item.encounter,
+                    t.Id(item.partner), item.speechType, (item.history, item.precept, item.compIndex,
+                        item.kind == NewsKind.Held && item.encounter == 0 ? item.tick : 0)))
+                .Select(group => group.OrderByDescending(item => item.tick).First()).ToList();
+            var witnessed = latest.Where(item => item.kind == NewsKind.Witness)
+                .ToDictionary(item => (t.Id(item.witness), t.Id(item.participant), item.encounter), item => item.tick);
+
+            ClearNews(t);
+            foreach (var item in latest)
             {
-                if (pair.Value > Now && RemapCooldown(pair.Key, t.Id) is string key)
-                    current[key] = pair.Value;
+                if (item.kind == NewsKind.Held && (witnessed.TryGetValue((t.Id(item.witness), t.Id(item.participant), item.encounter),
+                        out int learned) && learned >= item.tick || Told(t.Resolve(item.witness), item.encounter)))
+                    continue;
+                item.Apply(t, owner);
+            }
+            if (Cooldowns is { } current)
+                foreach (var pair in timers)
+                    current[pair.Key] = pair.Value;
+
+            void IncludeLive(int id)
+            {
+                var live = new ShameAndDesireMemory { owner = id };
+                live.CaptureNews();
+                records.AddRange(live.news);
+                IncludeTimers(live.cooldowns);
+            }
+
+            void IncludeTimers(Dictionary<string, int> values)
+            {
+                if (values == null)
+                    return;
+                foreach (var pair in values)
+                    if (pair.Value > Now && RemapCooldown(pair.Key, t.Id) is string key
+                        && (!timers.TryGetValue(key, out int expiry) || pair.Value > expiry))
+                        timers[key] = pair.Value;
             }
         }
+
+        private static bool Told(Pawn pawn, int encounter)
+        {
+            if (pawn == null || encounter == 0)
+                return false;
+            var story = SD("EncounterStory");
+            var entry = story.GetMethod("EntryOf").Invoke(null, new object[] { pawn, encounter });
+            return entry != null && IsTold(entry);
+        }
+
+        private static readonly System.Reflection.MethodInfo StoryTold = SD("EncounterStory")?.GetMethod("IsTold");
+        private static bool IsTold(object story) => StoryTold?.Invoke(null, new[] { story }) is true;
 
         private static string RemapCooldown(string key, Func<int, int> map)
         {

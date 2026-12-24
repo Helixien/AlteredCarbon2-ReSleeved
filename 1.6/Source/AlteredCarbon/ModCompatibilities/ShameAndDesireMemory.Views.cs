@@ -64,11 +64,16 @@ namespace AlteredCarbon
             if (ViewData == null || views == null || views.Count == 0)
                 return;
 
+            AddViews(data, views, t.Resolve);
+        }
+
+        private static void AddViews(object data, List<View> views, Func<int, Pawn> resolve)
+        {
             var current = SD("ViewsDataAccess").GetMethod("OfViews").Invoke(null, new[] { data });
             var added = new HashSet<(int, string, bool)>();
             foreach (var view in views.OrderByDescending(x => x?.tick))
             {
-                if (view?.track == null || t.Resolve(view.other) is not Pawn other || other == t.pawn
+                if (view?.track == null || resolve(view.other) is not Pawn other || other == Get<Pawn>(data, "pawn")
                     || GenDefDatabase.GetDefSilentFail(ViewTrack, view.track, false) is not Def track)
                     continue;
 
@@ -98,6 +103,59 @@ namespace AlteredCarbon
         {
             if (ExistingViews(data) is not { } current)
                 return;
+
+            if (t.returning != null)
+            {
+                var people = Get<List<int>>(current, "knownOther");
+                if (people.Contains(t.source))
+                {
+                    var topics = Get<IList>(current, "knownTrack");
+                    var ticks = Get<List<int>>(current, "knownTick");
+                    var values = Get<List<float>>(current, "knownView");
+                    for (int i = people.Count - 1; i >= 0; i--)
+                    {
+                        if (people[i] != t.source)
+                            continue;
+                        int match = -1;
+                        for (int j = 0; j < people.Count; j++)
+                            if (people[j] == t.destination && topics[j] == topics[i])
+                                match = j;
+                        if (match < 0)
+                            people[i] = t.destination;
+                        else
+                        {
+                            if (ticks[i] >= ticks[match])
+                            {
+                                ticks[match] = ticks[i];
+                                values[match] = values[i];
+                            }
+                            AccessTools.Method(ViewData, "RemoveKnown").Invoke(current, new object[] { i });
+                        }
+                    }
+                }
+                var targets = Get<List<Pawn>>(current, "orderOther");
+                var tracks = Get<IList>(current, "orderTrack");
+                var ways = Get<List<int>>(current, "orderWay");
+                for (int i = targets.Count - 1; i >= 0; i--)
+                    if (t.Old(targets[i]))
+                    {
+                        if (t.pawn != null && CanInfluence(t.pawn))
+                        {
+                            int match = -1;
+                            for (int j = 0; j < targets.Count; j++)
+                                if (targets[j] == t.pawn && tracks[j] == tracks[i])
+                                    match = j;
+                            if (match < 0)
+                            {
+                                targets[i] = t.pawn;
+                                continue;
+                            }
+                            ways[match] = ways[i];
+                        }
+                        AccessTools.Method(ViewData, "RemoveOrder").Invoke(current, new object[] { i });
+                    }
+                return;
+            }
 
             var known = Get<List<int>>(current, "knownOther");
             for (int i = known.Count - 1; i >= 0; i--)

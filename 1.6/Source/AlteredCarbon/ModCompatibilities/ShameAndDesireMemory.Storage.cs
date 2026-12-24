@@ -14,6 +14,9 @@ namespace AlteredCarbon
         object ICloneable.Clone()
         {
             var copy = (ShameAndDesireMemory)MemberwiseClone();
+            copy.cast = cast?.Copy();
+            copy.visits = visits?.ConvertAll(visit => visit.Copy());
+            copy.deferred = deferred?.ConvertAll(page => page.Copy());
             copy.progress = progress?.DetachedCopy();
             copy.views = views?.ConvertAll(item => item == null ? null : CopyListHelper.Clone(item));
             copy.active = active?.DetachedCopy();
@@ -111,16 +114,38 @@ namespace AlteredCarbon
 
         private static void RemapSnapshot(NeuralData data, Transfer t)
         {
-            if (data.modCompatibilityEntries?.OfType<ShameAndDesireCompatibilityEntry>().FirstOrDefault()?.memories
-                is not ShameAndDesireMemory saved || saved.owner == t.source || saved.originalOwner == t.source)
+            var entry = data.modCompatibilityEntries?.OfType<ShameAndDesireCompatibilityEntry>().FirstOrDefault();
+            if (entry?.memories is not ShameAndDesireMemory saved || saved.owner == t.source || saved.originalOwner == t.source)
                 return;
-            saved.RemapContacts(t);
+            Visit visit = null;
+            if (t.returning != null)
+            {
+                visit = saved.visits?.Find(row => row.Matches(t.source, t.returning));
+                if (visit == null)
+                    return;
+                if (t.pawn == null && !entry.duplicate)
+                    for (int i = 0; i < saved.journal.Count; i++)
+                    {
+                        var record = saved.journal[i];
+                        if (visit.During(record, "j" + i, "tick") && !t.returning.pages.Any(page => page.holder == saved.owner && page.Matches(record.value)))
+                            t.returning.pages.Add(DeferredPage.From(record, t.source, saved.owner));
+                    }
+            }
+            saved.RemapContacts(t, visit);
+            if (visit != null)
+            {
+                visit.history?.Return(saved, t.host);
+                saved.visits.Remove(visit);
+                if (saved.visits.Count == 0)
+                    saved.visits = null;
+            }
             if (data.thoughts == null)
                 return;
             for (int i = data.thoughts.Count - 1; i >= 0; i--)
             {
                 var thought = data.thoughts[i];
-                if (!t.Old(thought?.otherPawn) || !ShameAndDesire_Patch.RestoreThoughts.Personal(thought))
+                if (!t.Old(thought?.otherPawn) || !ShameAndDesire_Patch.RestoreThoughts.Personal(thought)
+                    || visit?.before.Contains("m" + i) == true)
                     continue;
                 if (t.clearing)
                     data.thoughts.RemoveAt(i);
@@ -129,8 +154,18 @@ namespace AlteredCarbon
             }
         }
 
-        private void RemapContacts(Transfer t)
+        private void RemapContacts(Transfer t, Visit visit = null)
         {
+            bool Keep(string key) => visit?.retained.Contains(key) == true;
+
+            if (deferred != null && visit == null)
+            {
+                deferred.RemoveAll(page => t.clearing && page.holder == t.source);
+                foreach (var page in deferred)
+                    page.holder = t.Redirect(page.holder);
+            }
+            if (t.returning == null)
+                cast?.MoveHolder(t.source, t.Redirect(t.source));
             ReconcilePartners(this, t.Redirect, owner, t.source);
             if (views != null)
             {
@@ -145,39 +180,98 @@ namespace AlteredCarbon
                     active = null;
                 else
                 {
-                    active.Remap(t);
-                    if (active.value?.GetType().Name == "Fixation_Step")
+                    if (!Keep("target"))
+                        active.Remap(t);
+                    if (active.value?.GetType().Name == "Fixation_Step" && !Keep("countedWith"))
                         RemapIds(Get<List<int>>(active.value, "countedWith"), t.Redirect, owner, t.source);
                 }
             }
             foreach (var state in ladders)
             {
-                state.Remap(t);
+                string key = visit == null || state.value == null ? null : Get<Def>(state.value, "def")?.defName;
+                if (!Keep(key + ".courting"))
+                    state.Remap(t);
                 if (state.value == null)
                     continue;
-                RemapIds(Get<List<int>>(state.value, "won"), t.Redirect, owner, t.source);
-                RemapIds(Get<List<int>>(state.value, "progressWith"), t.Redirect, owner, t.source);
+                if (!Keep(key + ".won"))
+                    RemapIds(Get<List<int>>(state.value, "won"), t.Redirect, owner, t.source);
+                if (!Keep(key + ".progressWith"))
+                    RemapIds(Get<List<int>>(state.value, "progressWith"), t.Redirect, owner, t.source);
             }
 
-            foreach (var page in journal)
-                page.Remap(t);
-            foreach (var list in new[] { talks, observed, observers })
+            if (visit == null)
             {
-                if (t.clearing)
-                    list.RemoveAll(record => record.Mentions(t.source));
-                else
-                    foreach (var record in list)
-                        record.Remap(t);
+                foreach (var page in journal)
+                    page.Remap(t);
+                foreach (var list in new[] { talks, observed, observers })
+                {
+                    if (t.clearing)
+                        list.RemoveAll(record => record.Mentions(t.source));
+                    else
+                        foreach (var record in list)
+                            record.Remap(t);
+                }
             }
+            else
+            {
+                foreach (var talk in talks)
+                    if (talk.value != null && !Keep(TalkKey(talk.value)))
+                        talk.Remap(t);
+                ReturnRecords(journal, "j", "tick");
+                ReturnRecords(observed, "r", "GameTick");
+                ReturnRecords(observers, "d", "GameTick");
+
+                void ReturnRecords(List<Record> records, string prefix, string field)
+                {
+                    for (int i = 0; i < records.Count; i++)
+                    {
+                        var record = records[i];
+                        if (visit.During(record, prefix + i, field))
+                            record.Remap(t);
+                    }
+                }
+            }
+            RemapSightings(t, visit != null);
+            RemapNews(t);
+        }
+
+        private void RemapSightings(Transfer t, bool returningVisitor)
+        {
             for (int i = profiles.Count - 1; i >= 0; i--)
             {
                 var record = profiles[i];
                 int a = t.Redirect((int)(record.pairKey >> 32)), b = t.Redirect((int)record.pairKey);
+                long key = ((long)a << 32) | (uint)b;
                 if (a < 0 || b < 0 || a == b)
                     profiles.RemoveAt(i);
-                else
-                    record.pairKey = ((long)a << 32) | (uint)b;
+                else if (!returningVisitor)
+                    record.pairKey = key;
+                else if (record.pairKey != key && record.value != null)
+                {
+                    var mental = a == t.destination ? SeenByMind : SeenOnBody;
+                    var target = profiles.Find(row => row.pairKey == key && row.value != null);
+                    foreach (string part in mental)
+                    {
+                        if (!Get<bool>(record.value, "HasSeen" + part))
+                            continue;
+                        if (target == null)
+                        {
+                            target = new Record { pairKey = key, value = (IExposable)Activator.CreateInstance(record.value.GetType()) };
+                            profiles.Add(target);
+                        }
+                        int tick = Get<int>(record.value, "LastSeen" + part);
+                        Set(target.value, "HasSeen" + part, true);
+                        Set(target.value, "LastSeen" + part, Math.Max(tick, Get<int>(target.value, "LastSeen" + part)));
+                        Set(target.value, "LastTouchedTick", Math.Max(tick, Get<int>(target.value, "LastTouchedTick")));
+                        Set(record.value, "HasSeen" + part, false);
+                        Set(record.value, "LastSeen" + part, 0);
+                    }
+                }
             }
+        }
+
+        private void RemapNews(Transfer t)
+        {
             if (news != null)
             {
                 news.RemoveAll(item => item == null || t.clearing &&

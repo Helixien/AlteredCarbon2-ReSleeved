@@ -33,7 +33,7 @@ namespace AlteredCarbon
                 int split = key.LastIndexOf(':');
                 if (split < 0 || !int.TryParse(key.Substring(split + 1), out var old))
                     continue;
-                if (changedId.HasValue && old != changedId.Value)
+                if (changedId.HasValue && old != changedId.Value && old != map(changedId.Value))
                     continue;
                 int id = map(old);
                 string updated = key.Substring(0, split + 1) + id;
@@ -56,7 +56,7 @@ namespace AlteredCarbon
                 var ticks = Get<List<int>>(data, times);
                 for (int i = ids.Count - 1; i >= 0; i--)
                 {
-                    if (changedId.HasValue && ids[i] != changedId.Value)
+                    if (changedId.HasValue && ids[i] != changedId.Value && ids[i] != map(changedId.Value))
                         continue;
                     int id = map(ids[i]);
                     if (id >= 0 && id != self)
@@ -138,16 +138,36 @@ namespace AlteredCarbon
         private void RestoreJournal(Transfer t)
         {
             var journals = Journals;
+            var pages = journal;
+            if (t.Move && journals[t.source] is { } live)
+            {
+                var encounters = new HashSet<int>(journal.Where(page => page?.value != null)
+                    .Select(page => Get<int>(page.value, "encounter")));
+                foreach (var story in Get<IList>(live, "entries"))
+                {
+                    int id = story == null ? 0 : Get<int>(story, "encounter");
+                    if (id == 0 || encounters.Contains(id) || !IsTold(story))
+                        continue;
+                    if (pages == journal)
+                        pages = new List<Record>(journal);
+                    pages.Add(Record.Capture(story));
+                    encounters.Add(id);
+                }
+                if (pages != journal)
+                    pages = pages.OrderByDescending(page => page?.value == null ? 0 : Get<int>(page.value, "tick")).ToList();
+            }
             if (t.Move)
                 journals.Remove(t.source);
             journals.Remove(t.destination);
-            if (journal.Count > 0)
+            if (pages.Count > 0)
             {
                 var book = Narrative.GetMethod("For").Invoke(null, new object[] { t.pawn });
                 var entries = Get<IList>(book, "entries");
-                foreach (var page in journal)
-                    if (page.Restore(t.ResolvePartner) is { } story)
+                foreach (var page in pages)
+                    if (page?.Restore(t.ResolvePartner) is { } story)
                         entries.Add(story);
+                if (pages != journal)
+                    AccessTools.Method(book.GetType(), "Trim")?.Invoke(book, null);
             }
             AccessTools.Method(Narrative, "Changed").Invoke(null, null);
         }
@@ -163,13 +183,14 @@ namespace AlteredCarbon
                 new object[] { list, Get<IList>(log, name + "Recent"), Now });
         }
 
-        private void RestoreDetection(Transfer t)
+        private void RestoreDetection(Transfer t, bool refresh)
         {
             var logs = Logs;
             if (t.Move)
                 logs.Remove(t.source);
-            logs.Remove(t.destination);
-            if (observed.Count + observers.Count > 0)
+            if (!refresh)
+                logs.Remove(t.destination);
+            if (logs[t.destination] == null && observed.Count + observers.Count > 0)
             {
                 var log = Activator.CreateInstance(SD("Detection.PawnInteractionLog"));
                 Set(log, "pawn", t.pawn);
@@ -179,6 +200,8 @@ namespace AlteredCarbon
                 logs[t.destination] = log;
             }
             var histories = Histories;
+            if (refresh && histories[t.destination] != null)
+                return;
             var history = histories[t.destination] ?? Activator.CreateInstance(SD("Detection.PawnHistory"));
             histories[t.destination] = history;
             Set(history, "backstoryBuilt", true);
@@ -188,8 +211,13 @@ namespace AlteredCarbon
                 Set(history, SeenFields[i], (seen & (1 << i)) != 0);
 
             var pairs = Pairs;
-            foreach (var key in pairs.Keys.Cast<long>().Where(k => t.Affected((int)(k >> 32)) || t.Affected((int)k)).ToList())
-                pairs.Remove(key);
+            var prior = t.temporary ? new Dictionary<long, object>() : null;
+            if (!refresh)
+                foreach (var key in pairs.Keys.Cast<long>().Where(k => t.Affected((int)(k >> 32)) || t.Affected((int)k)).ToList())
+                {
+                    prior?.Add(key, pairs[key]);
+                    pairs.Remove(key);
+                }
             foreach (var record in profiles)
             {
                 var profile = record.Restore(t.Resolve);
@@ -200,10 +228,14 @@ namespace AlteredCarbon
                 if (t.copy && a != owner || t.Id(a) == t.Id(b) || !PartnerAllowed(t.Resolve(a)) || !PartnerAllowed(t.Resolve(b)))
                     continue;
                 key = ((long)t.Id(a) << 32) | (uint)t.Id(b);
+                if (refresh && pairs.Contains(key))
+                    continue;
                 Set(profile, "key", key);
                 pairs[key] = profile;
             }
-            if (!t.temporary && t.source != t.destination)
+            if (t.temporary)
+                KeepBodySightings(t, prior, pairs);
+            else if (t.source != t.destination)
             {
                 var forget = AccessTools.Method(SD("Detection.Sightings"), "ForgetSeen");
                 forget.Invoke(null, new object[] { t.pawn, true });
@@ -265,48 +297,58 @@ namespace AlteredCarbon
 
         private static void RemapOthers(Transfer t)
         {
-            foreach (var group in new[] { "All", "Resting" })
+            var reserved = t.returning?.contacts.ToDictionary(contact => contact.holder);
+            foreach (object data in Profiles())
             {
-                foreach (object data in (IEnumerable)Property(Component, group))
+                var holder = Get<Pawn>(data, "pawn");
+                if (holder == null || t.Affected(holder.thingIDNumber))
+                    continue;
+
+                RemapViews(data, t);
+                ReconcilePartners(data, t.Redirect, holder.thingIDNumber, t.source);
+                if (reserved != null && reserved.TryGetValue(holder.thingIDNumber, out var contact))
+                    contact.Return(data, t.host);
+
+                var active = Get<object>(data, "active");
+                if (!t.Retained(holder, "target") && Replace(active, t, "target") && (t.clearing || !ValidFixation(data, active, true)))
                 {
-                    var holder = Get<Pawn>(data, "pawn");
-                    if (holder == null || t.Affected(holder.thingIDNumber))
-                        continue;
+                    Set(data, "active", null);
+                    SD("FixationMoments").GetMethod("ClearStage").Invoke(null, new object[] { holder });
+                }
+                else if (active?.GetType().Name == "Fixation_Step" && !t.Retained(holder, "countedWith"))
+                    RemapIds(Get<List<int>>(active, "countedWith"), t.Redirect, holder.thingIDNumber, t.source);
 
-                    RemapViews(data, t);
-                    ReconcilePartners(data, t.Redirect, holder.thingIDNumber, t.source);
-                    var active = Get<object>(data, "active");
-                    if (Replace(active, t, "target") && (t.clearing || !ValidTarget(active, holder, t.pawn)))
-                    {
-                        Set(data, "active", null);
-                        SD("FixationMoments").GetMethod("ClearStage").Invoke(null, new object[] { holder });
-                    }
-                    else if (active?.GetType().Name == "Fixation_Step")
-                        RemapIds(Get<List<int>>(active, "countedWith"), t.Redirect, holder.thingIDNumber, t.source);
+                if (!t.Retained(holder, "missedLover") && Replace(data, t, "missedLover") && t.pawn != null
+                    && !t.clearing && !LovePartnerRelationUtility.LovePartnerRelationExists(holder, t.pawn))
+                    Set(data, "missedLover", null);
+                if (!t.Retained(holder, "pending") && Replace(data, t, "pendingTalkWith", "pendingTalkAbout") && t.Replacement == null)
+                    ClearTalk(data);
+                var waiting = Get<IList>(data, "talksLater");
+                for (int i = waiting.Count - 1; i >= 0; i--)
+                    if ((t.returning == null || !t.Retained(holder, TalkKey(waiting[i])))
+                        && Replace(waiting[i], t, "to", "about") && t.Replacement == null)
+                        waiting.RemoveAt(i);
 
-                    if (Replace(data, t, "missedLover") && !t.clearing && !LovePartnerRelationUtility.LovePartnerRelationExists(holder, t.pawn))
-                        Set(data, "missedLover", null);
-                    if (Replace(data, t, "pendingTalkWith", "pendingTalkAbout") && t.clearing)
-                        ClearTalk(data);
-                    var waiting = Get<IList>(data, "talksLater");
-                    for (int i = waiting.Count - 1; i >= 0; i--)
-                        if (Replace(waiting[i], t, "to", "about") && t.clearing)
-                            waiting.RemoveAt(i);
-
-                    foreach (var state in Get<IList>(data, "ladders"))
-                    {
-                        if (Replace(state, t, "courting") && t.clearing)
-                            Set(state, "refusals", 0);
-                        RemapIds(Get<List<int>>(state, "won"), t.Redirect, holder.thingIDNumber, t.source);
-                        RemapIds(Get<List<int>>(state, "progressWith"), t.Redirect, holder.thingIDNumber, t.source);
-                    }
+                foreach (var state in Get<IList>(data, "ladders"))
+                {
+                    string key = t.returning == null ? null : Get<Def>(state, "def")?.defName;
+                    if (!t.Retained(holder, key + ".courting") && Replace(state, t, "courting") && t.Replacement == null)
+                        Set(state, "refusals", 0);
+                    foreach (string field in new[] { "won", "progressWith" })
+                        if (!t.Retained(holder, key + "." + field))
+                            RemapIds(Get<List<int>>(state, field), t.Redirect, holder.thingIDNumber, t.source);
                 }
             }
 
             foreach (DictionaryEntry pair in Journals)
                 if (!t.Affected((int)pair.Key) && pair.Value != null)
                     foreach (object story in Get<IList>(pair.Value, "entries"))
-                        RemapStory(story, t);
+                        if (t.returning == null || t.returning.New(story, Get<int>(story, "tick")))
+                        {
+                            if (t.returning != null && t.pawn == null)
+                                RememberPage(t.returning, (int)pair.Key, story, t.host);
+                            RemapStory(story, t);
+                        }
 
             foreach (DictionaryEntry pair in Logs)
             {
@@ -318,10 +360,12 @@ namespace AlteredCarbon
                     bool changed = false;
                     for (int i = list.Count - 1; i >= 0; i--)
                     {
+                        if (t.returning != null && !t.returning.New(list[i], Get<int>(list[i], "GameTick")))
+                            continue;
                         if (!Replace(list[i], t, "Pawn", "SexPartner"))
                             continue;
                         changed = true;
-                        if (t.clearing)
+                        if (t.Replacement == null)
                             list.RemoveAt(i);
                     }
                     if (!changed)
@@ -332,11 +376,19 @@ namespace AlteredCarbon
                 }
             }
 
-            foreach (var encounter in Get<IDictionary>(SD("Encounters"), "byId").Values)
+            foreach (DictionaryEntry entry in Get<IDictionary>(SD("Encounters"), "byId"))
             {
-                Replace(encounter, t, "receiver", "leaderThen");
+                if (t.returning?.hostScenes.Contains((int)entry.Key) == true)
+                    continue;
+                var encounter = entry.Value;
+                bool existing = t.returning != null && Get<int>(encounter, "startTick") < t.returning.started;
+                Replace(encounter, t, "receiver");
+                if (!existing)
+                {
+                    Replace(encounter, t, "leaderThen");
+                    UpdatePeople(encounter, "forcedThen", t);
+                }
                 UpdatePeople(encounter, "caughtBy", t);
-                UpdatePeople(encounter, "forcedThen", t);
                 UpdateRoles(encounter, "members", t, "pawn");
                 UpdateRoles(encounter, "said", t, "by", "to");
                 UpdateRoles(encounter, "viewings", t, "watcher");
@@ -359,18 +411,10 @@ namespace AlteredCarbon
             RemapStored(t);
         }
 
-        private static bool ValidTarget(object active, Pawn holder, Pawn target)
-        {
-            var def = Get<Def>(active, "def");
-            return def != null && Allowed(target)
-                && (!(Get<bool>(def, "targetsLover") || (bool)Property(active, "WithLover"))
-                    || LovePartnerRelationUtility.LovePartnerRelationExists(holder, target));
-        }
-
         private static void UpdatePeople(object item, string name, Transfer t)
         {
             var people = Get<List<Pawn>>(item, name);
-            if (t.clearing)
+            if (t.Replacement == null)
                 people?.RemoveAll(t.Old);
             else
                 Replace(people, t);
@@ -380,7 +424,7 @@ namespace AlteredCarbon
         {
             var list = Get<IList>(item, name);
             for (int i = list.Count - 1; i >= 0; i--)
-                if (Replace(list[i], t, roles) && t.clearing)
+                if (Replace(list[i], t, roles) && t.Replacement == null)
                     list.RemoveAt(i);
         }
     }

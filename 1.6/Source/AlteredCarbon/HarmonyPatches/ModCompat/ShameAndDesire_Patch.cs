@@ -40,13 +40,16 @@ namespace AlteredCarbon
                     __result = false;
                     return;
                 }
-                if (!pawn.HasNeuralStack(out _) && !(pawn.HasRemoteStack(out var remote) && remote.Needlecasted))
+                bool casting = pawn.HasRemoteStack(out var remote) && remote.Needlecasted;
+                if (!casting && !pawn.HasNeuralStack(out _))
                     return;
                 if (!ShameAndDesireMemory.Eligible(pawn))
                 {
                     __result = false;
                     return;
                 }
+                if (casting && ShameAndDesireMemory.CastWitness(remote, encounter) is bool witnessed)
+                    __result = witnessed;
                 if (__result)
                     return;
 
@@ -82,14 +85,28 @@ namespace AlteredCarbon
         private static void OnAdmitted(object data)
         {
             if (!editing && !synthetic && admittedPawn.GetValue(data) is Pawn pawn && pawn != NeuralData.overwriting
-                && pawn.HasNeuralStack(out var stack) && !pawn.IsDummyPawn() && !pawn.IsEmptySleeve())
-            {
-                if (Entry(stack.NeuralData) is { Pending: true } entry)
-                {
-                    entry.RestoreIfPending(pawn);
-                    ShameAndDesireMemory.Restore(entry, pawn);
-                }
-            }
+                && pawn.HasNeuralStack(out var stack) && stack.needleCastingInto?.Needlecasted != true
+                && !pawn.IsDummyPawn() && !pawn.IsEmptySleeve())
+                RestorePending(pawn, InstalledEntry(stack), data);
+        }
+
+        private static ShameAndDesireCompatibilityEntry InstalledEntry(Hediff_NeuralStack stack)
+        {
+            var data = ShameAndDesireMemory.Get<NeuralData>(stack, "neuralData");
+            return data?.modCompatibilityEntries?.OfType<ShameAndDesireCompatibilityEntry>().FirstOrDefault();
+        }
+
+        private static void RestorePending(Pawn pawn, ShameAndDesireCompatibilityEntry entry, object profile)
+        {
+            if (entry == null)
+                return;
+            bool retry = entry.RestoreFailed;
+            if (!entry.RestoreIfPending(pawn, profile))
+                return;
+            bool refresh = retry && entry.memories is ShameAndDesireMemory memory && memory.BelongsTo(pawn);
+            ShameAndDesireMemory.Restore(entry, pawn, refresh, resuming: !retry);
+            if (entry.memories == null && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
+                entry.duplicate = false;
         }
 
         private static ShameAndDesireCompatibilityEntry Entry(NeuralData data)
@@ -123,14 +140,21 @@ namespace AlteredCarbon
         {
             RestoreThoughts.Detach(__instance);
             if (isDuplicateOperation && Entry(__instance) is { } entry)
+            {
                 entry.duplicate = true;
+                (entry.memories as ShameAndDesireMemory)?.Duplicated();
+            }
         }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(NeuralData), "GetAllRelatedPawns")]
         private static void KeepOriginal(NeuralData __instance, ref Pawn oldOrigPawn)
         {
-            if (oldOrigPawn != null && !editing && !synthetic && Entry(__instance)?.duplicate == true)
+            if (oldOrigPawn == null || editing || synthetic)
+                return;
+            var entry = Entry(__instance);
+            if (entry?.duplicate == true || !AlteredCarbonManager.Instance.suppressBodyChangeRegistration
+                && entry?.memories is ShameAndDesireMemory memory && memory.Borrowed(oldOrigPawn))
                 oldOrigPawn = null;
         }
 
@@ -141,6 +165,28 @@ namespace AlteredCarbon
             if (__instance.Source is Hediff_NeuralStack source && source.pawn != null)
                 ShameAndDesireMemory.CancelInteractions(source.pawn);
         }
+
+        [ThreadStatic] internal static Hediff_RemoteStack Returning;
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(Hediff_RemoteStack), nameof(Hediff_RemoteStack.EndNeedlecasting))]
+        private static void ReturnHistory(Hediff_RemoteStack __instance, out Hediff_RemoteStack __state)
+        {
+            __state = Returning;
+            Returning = __instance;
+            try
+            {
+                ShameAndDesireMemory.EndCast(__instance);
+            }
+            catch (Exception ex)
+            {
+                Log.WarningOnce("[Altered Carbon] Could not return Shame & Desire needlecasting history: " + ex, 5402168);
+            }
+        }
+
+        [HarmonyFinalizer]
+        [HarmonyPatch(typeof(Hediff_RemoteStack), nameof(Hediff_RemoteStack.EndNeedlecasting))]
+        private static void EndReturn(Hediff_RemoteStack __state) => Returning = __state;
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.OverwritePawn))]
@@ -153,6 +199,8 @@ namespace AlteredCarbon
                 return;
 
             var entry = Entry(__instance);
+            if (entry is { HasProfile: false, memories: null } && __instance.PawnID > 0)
+                ShameAndDesireMemory.RecoverArchive(entry, __instance.PawnID, __instance.hostPawn);
             if (!temporary && entry?.duplicate != true && __instance.hostPawn is { Dead: false } source
                 && source != pawn && !source.IsDummyPawn() && !source.IsEmptySleeve()
                 && __instance.sourceStack == AC_DefOf.AC_ActiveArchotechStack)
@@ -161,7 +209,19 @@ namespace AlteredCarbon
             ShameAndDesireMemory.CancelInteractions(pawn);
             if (entry == null)
                 return;
-            if (!temporary && __instance.PawnID != pawn.thingIDNumber)
+            if (temporary && Returning == null && pawn.HasRemoteStack(out var remote) && remote.Needlecasted)
+            {
+                try
+                {
+                    ShameAndDesireMemory.BeginCast(remote, __instance, entry);
+                }
+                catch (Exception ex)
+                {
+                    Log.WarningOnce("[Altered Carbon] Could not separate Shame & Desire needlecasting history: " + ex, 5402169);
+                }
+            }
+            if (!temporary && (__instance.PawnID != pawn.thingIDNumber
+                || entry.memories is ShameAndDesireMemory memory && memory.Borrowed(pawn)))
                 ShameAndDesireMemory.Displace(pawn);
             if (entry.memories == null || !ShameAndDesireMemory.Eligible(pawn))
             {
@@ -182,8 +242,10 @@ namespace AlteredCarbon
             if (editing || synthetic || __instance.IsDummyPawn(pawn))
                 return;
             var entry = Entry(__instance);
-            ShameAndDesireMemory.Restore(entry, pawn);
-            if (entry is { duplicate: true, memories: null } && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
+            bool refresh = __instance.PawnID == pawn.thingIDNumber && __instance.hostPawn == pawn
+                && !(entry?.memories is ShameAndDesireMemory memory && memory.Borrowed(pawn));
+            ShameAndDesireMemory.Restore(entry, pawn, refresh);
+            if (entry is { duplicate: true, memories: null, Pending: false } && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
                 entry.duplicate = false;
         }
 
@@ -213,8 +275,12 @@ namespace AlteredCarbon
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.CopyOriginalData))]
         private static void RecoverFromCorpse(NeuralData __instance, NeuralData other)
         {
-            if (__instance.hostPawn?.Dead == true && Entry(other) is { } stored)
-                Entry(__instance)?.CopyFrom(stored);
+            if (__instance.hostPawn?.Dead != true || Entry(__instance) is not { } target)
+                return;
+            if (Entry(other) is { HasProfile: true } stored && (stored.memories != null || stored.Pending || !target.HasProfile))
+                target.CopyFrom(stored);
+            else if (!target.HasProfile)
+                ShameAndDesireMemory.RecoverArchive(target, __instance.PawnID, __instance.hostPawn);
         }
     }
 }

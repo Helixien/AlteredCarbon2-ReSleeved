@@ -26,6 +26,30 @@ namespace AlteredCarbon
         [HarmonyPatch(typeof(StackGroupData), "AssignRelationships", new[] { typeof(Pawn), typeof(Pawn) })]
         private static void EndCopyRelations(Pawn __state) => assigningCopy = __state;
 
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(NeuralData), "OverwriteRelationships")]
+        private static void ProtectCastThoughts(out Dictionary<Thought_Memory, Pawn> __state)
+        {
+            __state = null;
+            if (!AlteredCarbonManager.Instance.suppressBodyChangeRegistration || editing || synthetic)
+                return;
+            __state = new();
+            foreach (var holder in PawnsFinder.AllMapsWorldAndTemporary_AliveOrDead)
+                if (holder?.needs?.mood?.thoughts?.memories?.Memories is { } thoughts)
+                    foreach (var thought in thoughts)
+                        if (thought.otherPawn != null && RestoreThoughts.Personal(thought))
+                            __state[thought] = thought.otherPawn;
+        }
+
+        [HarmonyFinalizer]
+        [HarmonyPatch(typeof(NeuralData), "OverwriteRelationships")]
+        private static void RestoreCastThoughts(Dictionary<Thought_Memory, Pawn> __state)
+        {
+            if (__state != null)
+                foreach (var pair in __state)
+                    pair.Key.otherPawn = pair.Value;
+        }
+
         [HarmonyPatch(typeof(PawnData), "RestoreThoughts")]
         public static class RestoreThoughts
         {

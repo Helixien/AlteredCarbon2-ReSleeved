@@ -20,12 +20,47 @@ namespace PawnSnapshot
         public static readonly Func<Pawn, object> Find = (Func<Pawn, object>)Component.GetMethod("Find").CreateDelegate(typeof(Func<Pawn, object>));
         public static readonly Func<Pawn, object> For = (Func<Pawn, object>)Component.GetMethod("For").CreateDelegate(typeof(Func<Pawn, object>));
 
+        public static readonly Func<Pawn, object> FindGuest = (Func<Pawn, object>)Component.GetMethod("FindGuest").CreateDelegate(typeof(Func<Pawn, object>));
+        private static readonly Func<Pawn, bool> PartnerAllowed = (Func<Pawn, bool>)AccessTools.TypeByName("ShameAndDesire.SDGate")
+            .GetMethod("PartnerAllowed").CreateDelegate(typeof(Func<Pawn, bool>));
+        private static readonly PropertyInfo Resting = Component.GetProperty("Resting");
+        private static readonly PropertyInfo Frozen = Data.GetProperty("Frozen");
+        private static readonly FieldInfo Owner = Data.GetField("pawn");
+
+        public static object Existing(Pawn pawn)
+        {
+            if (pawn == null || pawn.Discarded || (pawn.Dead ? !PartnerAllowed(pawn) : !Allowed(pawn)))
+                return null;
+            var held = Find(pawn) ?? FindGuest(pawn);
+            if (held != null || !pawn.Dead)
+                return held;
+            return ((IEnumerable)Resting.GetValue(null)).Cast<object>().FirstOrDefault(data => data != null && Owner.GetValue(data) == pawn);
+        }
+
+        public static bool IsGuest(object data) => (bool)Frozen.GetValue(data);
+
+        public static void ReadWishes(Pawn pawn, object data, string wishes)
+        {
+            bool frozen = IsGuest(data);
+            if (frozen)
+                Frozen.SetValue(data, false);
+            try
+            {
+                Wishes.read(pawn, wishes);
+            }
+            finally
+            {
+                if (frozen)
+                    Frozen.SetValue(data, true);
+            }
+        }
+
         private static readonly MethodInfo RereadOwned = Data.GetMethod("RereadOwned");
         private static readonly MethodInfo GiveGeneQuirks = Identity.GetMethod("GiveGeneQuirks");
         private static readonly MethodInfo IsPermanent = Identity.GetMethod("IsPermanent");
         private static readonly MethodInfo ConflictsWith = IdentityDef.GetMethod("ConflictsWith");
         private static readonly FieldInfo Quirk = IdentityDef.GetField("quirk");
-        private static readonly FieldInfo[] Progress = new[] { "tracks", "ladders", "desireTracks", "desireValues" }
+        private static readonly FieldInfo[] Progress = new[] { "tracks", "ladders", "acts", "desireTracks", "desireValues" }
             .Select(name => AccessTools.Field(Data, name) ?? throw new MissingFieldException(Data.FullName, name)).ToArray();
 
         public static readonly (Func<Pawn, string> write, Action<Pawn, string> read) Tracks = Part("tracks");
@@ -42,10 +77,42 @@ namespace PawnSnapshot
             return (part.write, part.read);
         }
 
-        public static void ClearProgress(object data)
+        public static void RestoreProfile(Pawn pawn, object data, string quirks, out bool quirksPending,
+            string tracks = null, string ladders = null, string acts = null, string wishes = null)
         {
-            foreach (var field in Progress)
-                ((IList)field.GetValue(data)).Clear();
+            var current = Quirks.write(pawn);
+            if (tracks == null && current == null)
+            {
+                quirksPending = true;
+                return;
+            }
+
+            var previous = tracks == null ? null : Progress.Select(field => field.GetValue(data)).ToArray();
+            try
+            {
+                if (previous != null)
+                    foreach (var field in Progress)
+                        field.SetValue(data, Activator.CreateInstance(field.FieldType));
+
+                RestoreQuirks(pawn, data, current, quirks);
+                if (previous != null)
+                {
+                    Tracks.read(pawn, tracks);
+                    Ladders.read(pawn, ladders);
+                    Acts.read(pawn, acts);
+                    ReadWishes(pawn, data, wishes);
+                }
+                quirksPending = current == null;
+            }
+            catch
+            {
+                if (previous != null)
+                    for (int i = 0; i < Progress.Length; i++)
+                        Progress[i].SetValue(data, previous[i]);
+                if (current != null)
+                    Quirks.read(pawn, current);
+                throw;
+            }
         }
 
         private static IEnumerable<Def> Identities => GenDefDatabase.GetAllDefsInDatabaseForDef(IdentityDef);
@@ -65,14 +132,14 @@ namespace PawnSnapshot
             return string.Join(",", names.Split(',').Except(inherited));
         }
 
-        public static void RestoreQuirks(Pawn pawn, object data, string saved)
+        private static void RestoreQuirks(Pawn pawn, object data, string current, string saved)
         {
-            if (saved != null && Quirks.write(pawn) is string current)
+            if (current != null)
             {
                 var genes = GeneticIdentities(pawn).ToList();
                 var inherited = genes.Select(identity => (string)Quirk.GetValue(identity));
                 var names = new HashSet<string>(current.Split(',').Intersect(inherited));
-                foreach (var name in saved.Split(','))
+                foreach (var name in (saved ?? string.Empty).Split(','))
                 {
                     if (name.Length == 0)
                         continue;

@@ -30,6 +30,11 @@ namespace AlteredCarbon
         {
             Scribe_Values.Look(ref owner, "owner");
             Scribe_Values.Look(ref originalOwner, "originalOwner");
+            Scribe_Deep.Look(ref cast, "needlecast");
+            if (visits != null || Scribe.mode != LoadSaveMode.Saving)
+                Scribe_Collections.Look(ref visits, "visitingMinds", LookMode.Deep);
+            Scribe_Values.Look(ref independentCast, "independentCast");
+            Scribe_Collections.Look(ref deferred, "castPages", LookMode.Deep);
             Scribe_Deep.Look(ref progress, "progress");
             Scribe_Collections.Look(ref views, "views", LookMode.Deep);
             Scribe_Deep.Look(ref active, "active");
@@ -81,13 +86,13 @@ namespace AlteredCarbon
 
         internal static T Get<T>(object obj, string name) => (T)Field(obj, name).GetValue(obj is Type ? null : obj);
         private static void Set(object obj, string name, object value) => Field(obj, name).SetValue(obj, value);
-        private static object Property(object obj, string name) =>
+        internal static object Property(object obj, string name) =>
             AccessTools.Property(obj as Type ?? obj.GetType(), name).GetValue(obj is Type ? null : obj);
         private static IDictionary Journals => (IDictionary)Property(Narrative, "Journals");
         private static IDictionary Logs => (IDictionary)Property(Detection, "InteractionLogs");
         private static IDictionary Pairs => (IDictionary)Property(Detection, "InteractionProfiles");
         private static IDictionary Histories => (IDictionary)Property(Detection, "PawnHistories");
-        private static object Data(Pawn pawn) => Component.GetMethod("Find").Invoke(null, new object[] { pawn });
+        private static object Data(Pawn pawn) => Component.GetMethod("Held").Invoke(null, new object[] { pawn });
         internal static bool Eligible(Pawn pawn) => Allowed(pawn);
         private static bool Allowed(Pawn pawn) => pawn != null && !pawn.Discarded && (bool)Gate.GetMethod("Allowed").Invoke(null, new object[] { pawn });
         internal static bool PartnerAllowed(Pawn pawn) => pawn == null || !pawn.Discarded
@@ -126,7 +131,7 @@ namespace AlteredCarbon
                 return value == null ? null : Copy(value, _ => resolve(people[index++]));
             }
 
-            private static IExposable Copy(IExposable source, Func<Pawn, Pawn> map)
+            public static IExposable Copy(IExposable source, Func<Pawn, Pawn> map)
             {
                 var copy = CopyListHelper.Clone(source);
                 switch (source.GetType().Name)
@@ -193,6 +198,7 @@ namespace AlteredCarbon
                 pairKey = pairKey
             };
 
+            public List<int> People => people;
             public bool Mentions(int id) => people.Contains(id);
 
             public void Remap(Transfer t)
@@ -214,76 +220,140 @@ namespace AlteredCarbon
             return source == null ? new() : Get<IList>(source, field).Cast<object>().Where(x => x != null).Select(Record.Capture).ToList();
         }
 
-        public static void Capture(ShameAndDesireCompatibilityEntry entry, Pawn pawn)
+        internal static void RecoverArchive(ShameAndDesireCompatibilityEntry entry, int id, Pawn source)
         {
-            if (entry == null || entry.Pending || pawn == null || pawn.Dead || pawn.IsDummyPawn())
+            try
+            {
+                if (source == null || !source.Dead || source.thingIDNumber != id)
+                    source = ((IEnumerable)Property(Component, "Resting")).Cast<object>()
+                        .Where(row => row != null).Select(row => Get<Pawn>(row, "pawn"))
+                        .FirstOrDefault(pawn => pawn?.thingIDNumber == id);
+                if (source == null || !source.Dead || source.IsDummyPawn() || source.IsEmptySleeve())
+                    return;
+                entry.FetchData(source);
+                if (entry.HasProfile)
+                    Capture(entry, source);
+            }
+            catch (Exception ex)
+            {
+                Log.WarningOnce("[Altered Carbon] Could not recover the archived Shame & Desire profile: " + ex, 5402171);
+            }
+        }
+
+        private static ShameAndDesireMemory Snapshot(int id, object data)
+        {
+            return new ShameAndDesireMemory
+            {
+                owner = id,
+                progress = Progress.Capture(data),
+                views = CaptureViews(data),
+                active = Record.Capture(Get<object>(data, "active")),
+                lastEnded = Record.Capture(Get<object>(data, "lastEnded")),
+                pending = Get<Def>(data, "pending")?.defName,
+                fixationCooldownUntil = Get<int>(data, "fixationCooldownUntil"),
+                nextFixationCheck = Get<int>(data, "nextFixationCheck"),
+                nextActionTick = Get<int>(data, "nextActionTick"),
+                lastActivityTick = Get<int>(data, "lastActivityTick"),
+                firsts = new(Get<List<string>>(data, "firsts")),
+                pairOther = new(Get<List<int>>(data, "pairOther")),
+                pairTier = new(Get<List<int>>(data, "pairTier")),
+                pairTick = new(Get<List<int>>(data, "pairTick")),
+                withOther = new(Get<List<int>>(data, "withOther")),
+                withTick = new(Get<List<int>>(data, "withTick")),
+                withTold = new(Get<List<bool>>(data, "withTold")),
+                badOther = new(Get<List<int>>(data, "badOther")),
+                badCount = new(Get<List<int>>(data, "badCount")),
+                badTick = new(Get<List<int>>(data, "badTick")),
+                talks = CaptureTalks(data),
+                ladders = Records(data, "ladders")
+            };
+        }
+
+        private static ShameAndDesireMemory Blank(int id)
+        {
+            var snapshot = Snapshot(id, Activator.CreateInstance(SD("SDPawnData")));
+            snapshot.journal = new();
+            snapshot.observed = new();
+            snapshot.observers = new();
+            snapshot.profiles = new();
+            snapshot.news = new();
+            snapshot.cooldowns = new();
+            return snapshot;
+        }
+
+        private void CaptureWorld(bool keepMissing = false)
+        {
+            var book = Journals[owner];
+            if (!keepMissing || book != null)
+                journal = Records(book, "entries");
+            var log = Logs[owner];
+            if (!keepMissing || log != null)
+            {
+                observed = Records(log, "ObserverInteractions");
+                observers = Records(log, "ObservedInteractions");
+            }
+            CaptureNews();
+            var history = Histories[owner];
+            if (keepMissing && history == null)
+                return;
+            seen = 0;
+            if (history != null)
+                for (int i = 0; i < SeenFields.Length; i++)
+                    if (Get<bool>(history, SeenFields[i]))
+                        seen |= 1 << i;
+
+            profiles = new();
+            foreach (long key in Pairs.Keys)
+                if ((int)(key >> 32) == owner || (int)key == owner)
+                {
+                    var profile = Record.Capture(Pairs[key]);
+                    if (profile != null)
+                    {
+                        profile.pairKey = key;
+                        profiles.Add(profile);
+                    }
+                }
+        }
+
+        public static void Capture(ShameAndDesireCompatibilityEntry entry, Pawn pawn, bool savingHost = false)
+        {
+            if (entry == null || entry.CaptureFailed || entry.RestoreFailed || pawn == null
+                || pawn.Dead && entry.memories != null || pawn.IsDummyPawn())
                 return;
             try
             {
-                bool empty = pawn.IsEmptySleeve();
-                var data = empty ? Activator.CreateInstance(SD("SDPawnData")) : Data(pawn);
-                if (data == null || !empty && !Allowed(pawn))
-                    return;
-                if (empty)
-                    entry.ClearForEmptySleeve();
-
-                var id = pawn.thingIDNumber;
-                var log = empty ? null : Logs[id];
-                var history = empty ? null : Histories[id];
-                var snapshot = new ShameAndDesireMemory
+                if (!savingHost && entry.memories is ShameAndDesireMemory installed && installed.BelongsTo(pawn)
+                    && !entry.duplicate && !pawn.IsEmptySleeve() && Allowed(pawn) && Data(pawn) == null)
                 {
-                    owner = id,
-                    progress = Progress.Capture(data),
-                    views = CaptureViews(data),
-                    active = Record.Capture(Get<object>(data, "active")),
-                    lastEnded = Record.Capture(Get<object>(data, "lastEnded")),
-                    pending = Get<Def>(data, "pending")?.defName,
-                    fixationCooldownUntil = Get<int>(data, "fixationCooldownUntil"),
-                    nextFixationCheck = Get<int>(data, "nextFixationCheck"),
-                    nextActionTick = Get<int>(data, "nextActionTick"),
-                    lastActivityTick = Get<int>(data, "lastActivityTick"),
-                    firsts = new(Get<List<string>>(data, "firsts")),
-                    pairOther = new(Get<List<int>>(data, "pairOther")),
-                    pairTier = new(Get<List<int>>(data, "pairTier")),
-                    pairTick = new(Get<List<int>>(data, "pairTick")),
-                    withOther = new(Get<List<int>>(data, "withOther")),
-                    withTick = new(Get<List<int>>(data, "withTick")),
-                    withTold = new(Get<List<bool>>(data, "withTold")),
-                    badOther = new(Get<List<int>>(data, "badOther")),
-                    badCount = new(Get<List<int>>(data, "badCount")),
-                    badTick = new(Get<List<int>>(data, "badTick")),
-                    talks = CaptureTalks(data),
-                    ladders = Records(data, "ladders"),
-                    journal = Records(empty ? null : Journals[id], "entries"),
-                    observed = Records(log, "ObserverInteractions"),
-                    observers = Records(log, "ObservedInteractions"),
-                    profiles = new()
-                };
-                if (empty)
-                {
-                    snapshot.news = new();
-                    snapshot.cooldowns = new();
-                    entry.memories = snapshot;
+                    installed.CaptureWorld(keepMissing: true);
                     return;
                 }
-                if (pawn.HasRemoteStack(out var remote) && remote.Needlecasted && entry.memories is ShameAndDesireMemory previous)
-                    snapshot.originalOwner = previous.originalOwner != 0 ? previous.originalOwner : previous.owner;
-                if (history != null)
-                    for (int i = 0; i < SeenFields.Length; i++)
-                        if (Get<bool>(history, SeenFields[i]))
-                            snapshot.seen |= 1 << i;
+                if (entry.Pending)
+                    return;
+                int id = pawn.thingIDNumber;
+                if (pawn.IsEmptySleeve())
+                {
+                    entry.ClearForEmptySleeve();
+                    entry.memories = Blank(id);
+                    return;
+                }
 
-                foreach (long key in Pairs.Keys)
-                    if ((int)(key >> 32) == id || (int)key == id)
-                    {
-                        var profile = Record.Capture(Pairs[key]);
-                        if (profile != null)
-                        {
-                            profile.pairKey = key;
-                            snapshot.profiles.Add(profile);
-                        }
-                    }
-                snapshot.CaptureNews();
+                var data = ShameAndDesireCompatibilityEntry.ExistingProfile(pawn);
+                if (data == null)
+                {
+                    if (!savingHost && (entry.memories != null || !Allowed(pawn)
+                        || Journals[id] == null && Logs[id] == null || !OtherCasts(pawn).Any()))
+                        return;
+                    data = Activator.CreateInstance(SD("SDPawnData"));
+                    InitializeProfile(entry);
+                }
+
+                var snapshot = Snapshot(id, data);
+                snapshot.CaptureWorld();
+                var remote = ShameAndDesire_Patch.Returning;
+                if (!savingHost && (remote?.pawn == pawn || pawn.HasRemoteStack(out remote) && remote.Needlecasted))
+                    snapshot.CaptureCast(remote, entry.memories as ShameAndDesireMemory);
+                snapshot.CaptureVisits(pawn);
                 entry.memories = snapshot;
             }
             catch (Exception ex)
@@ -298,6 +368,20 @@ namespace AlteredCarbon
             public readonly Pawn pawn;
             public readonly int source, destination;
             public readonly bool copy, temporary, clearing;
+            public readonly Cast returning;
+            public readonly Pawn host;
+            public bool Retained(Pawn holder, string key) => returning?.retained.Contains(holder.thingIDNumber + ":" + key) == true;
+
+            public Transfer(Pawn host, Pawn caster, Cast session)
+            {
+                this.host = host;
+                source = host.thingIDNumber;
+                pawn = caster;
+                destination = session.caster;
+                temporary = true;
+                returning = session;
+            }
+
             public Pawn Replacement => clearing ? null : pawn;
             public int Redirect(int id) => id == source ? (clearing ? -1 : destination) : id;
             public bool Move => !copy && !temporary && source != destination;
@@ -337,96 +421,106 @@ namespace AlteredCarbon
             }
 
             public int Id(int id) => Resolve(id)?.thingIDNumber ?? id;
-            public bool Affected(int id) => id == destination || Move && id == source;
+            public bool Affected(int id) => id == destination || (Move || returning != null) && id == source;
             public bool Old(Pawn other) => other?.thingIDNumber == source;
         }
 
-        public static void Restore(ShameAndDesireCompatibilityEntry entry, Pawn pawn)
+        internal bool BelongsTo(Pawn pawn) => owner == pawn.thingIDNumber && !Borrowed(pawn);
+
+        private bool HasInstalledHistory(Pawn pawn)
         {
-            if (entry?.memories is not ShameAndDesireMemory memory || entry.Pending || pawn.Dead || pawn.IsDummyPawn() || pawn.IsEmptySleeve())
+            if (BelongsTo(pawn))
+                return true;
+            if (journal == null || Journals[pawn.thingIDNumber] is not { } book)
+                return false;
+
+            var entries = Get<IList>(book, "entries");
+            foreach (var record in journal)
+            {
+                if (record?.value == null || record.People.Count == 0 || record.People[0] != owner)
+                    continue;
+                int tick = Get<int>(record.value, "tick");
+                int encounter = Get<int>(record.value, "encounter");
+                var pieces = Get<List<string>>(record.value, "pieces");
+                foreach (var story in entries)
+                    if (story != null && Get<Pawn>(story, "thinker") == pawn && Get<int>(story, "tick") == tick
+                        && Get<int>(story, "encounter") == encounter
+                        && (pieces?.Count > 0 ? Get<List<string>>(story, "pieces")?.SequenceEqual(pieces) == true : encounter != 0)
+                        && (record.People.Count < 2 || record.People[1] != owner || Get<Pawn>(story, "observer") == pawn))
+                        return true;
+            }
+            return false;
+        }
+
+        private void Adopt(Transfer transfer)
+        {
+            if (owner != transfer.destination)
+            {
+                var move = owner == transfer.source ? transfer : new Transfer(owner, transfer.pawn, false);
+                owner = transfer.destination;
+                RemapContacts(move);
+            }
+            originalOwner = 0;
+            independentCast = false;
+            deferred = null;
+            CaptureWorld();
+        }
+
+        public static void Restore(ShameAndDesireCompatibilityEntry entry, Pawn pawn, bool refresh = false, bool resuming = false)
+        {
+            if (entry?.memories is not ShameAndDesireMemory memory || entry.RestoreFailed
+                || pawn.Dead || pawn.IsDummyPawn() || pawn.IsEmptySleeve())
                 return;
             try
             {
-                if (Data(pawn) is not { } data || !Allowed(pawn))
+                if (!Allowed(pawn))
+                    return;
+                var data = Data(pawn);
+                bool temporary = AlteredCarbonManager.Instance.suppressBodyChangeRegistration;
+                bool waitingForGuest = entry.Pending && !temporary && data == null;
+                if (!waitingForGuest && (entry.Pending || data == null))
                     return;
 
-                var transfer = new Transfer(memory.originalOwner != 0 ? memory.originalOwner : memory.owner, pawn, entry.duplicate);
-                if (transfer.Move)
-                    RemapOthers(transfer);
-                transfer.BindSnapshot(memory.owner);
-                if (memory.progress != null || memory.owner != transfer.destination)
+                refresh = !temporary && !entry.duplicate && (refresh || resuming && memory.HasInstalledHistory(pawn));
+                int source = memory.originalOwner != 0 ? memory.originalOwner : memory.owner;
+                var transfer = new Transfer(refresh ? pawn.thingIDNumber : source, pawn, entry.duplicate && !memory.independentCast);
+                if (data != null && (memory.progress != null || memory.owner != transfer.destination))
                     (memory.progress ?? new Progress()).Restore(data);
-                memory.RestoreViews(data, transfer);
-                memory.RestoreRelationships(data, transfer);
-                memory.RestoreJournal(transfer);
-                memory.RestoreDetection(transfer);
-                memory.RestoreNews(transfer);
-                memory.RestoreFixation(data, transfer);
-                SD("Detection.PawnFacts").GetMethod("Forget").Invoke(null, new object[] { pawn });
-                if (!transfer.temporary && entry.duplicate)
+                if (transfer.Move)
                 {
+                    RemapOthers(transfer);
+                    if (memory.deferred != null)
+                        foreach (var page in memory.deferred)
+                            page.Attach(transfer);
+                }
+                transfer.BindSnapshot(memory.owner);
+                if (data != null)
+                {
+                    memory.RestoreViews(data, transfer);
+                    memory.RestoreRelationships(data, transfer);
+                }
+                if (!refresh || Journals[transfer.destination] == null)
+                    memory.RestoreJournal(transfer);
+                memory.RestoreDetection(transfer, refresh);
+                if (!refresh)
+                    memory.RestoreNews(transfer);
+                if (data != null)
+                {
+                    memory.RestoreFixation(data, transfer);
+                    memory.RestoreVisits(pawn, data);
+                }
+                SD("Detection.PawnFacts").GetMethod("Forget").Invoke(null, new object[] { pawn });
+                if (!temporary && (transfer.Move || entry.duplicate || !memory.BelongsTo(pawn)))
+                {
+                    memory.Adopt(transfer);
                     entry.duplicate = false;
-                    Capture(entry, pawn);
                 }
             }
             catch (Exception ex)
             {
+                entry.MarkRestoreFailed(pawn);
                 Log.WarningOnce("[Altered Carbon] Could not restore Shame & Desire memories: " + ex, 5402163);
             }
-        }
-
-        private void RestoreFixation(object data, Transfer t)
-        {
-            Set(data, "fixationCooldownUntil", fixationCooldownUntil);
-            Set(data, "nextFixationCheck", nextFixationCheck);
-            Set(data, "nextActionTick", nextActionTick);
-            Set(data, "lastActivityTick", lastActivityTick);
-            Set(data, "lastEnded", lastEnded?.Restore(t.Resolve));
-            var next = pending == null ? null : GenDefDatabase.GetDefSilentFail(SD("FixationDef"), pending, false);
-            Set(data, "pending", ValidDefinition(data, next) ? next : null);
-            var fixation = active?.Restore(t.Resolve);
-            if (fixation != null)
-            {
-                var def = Get<Def>(fixation, "def");
-                var target = Get<Pawn>(fixation, "target");
-                if (!ValidDefinition(data, def) || Get<bool>(fixation, "ended") || Get<float>(fixation, "urge") >= 100f
-                    || (active.HadTarget || Get<bool>(def, "targetsLover")) && (target == t.pawn || !Allowed(target))
-                    || (bool)Property(fixation, "WithLover") && !LovePartnerRelationUtility.HasAnyLovePartner(t.pawn, false)
-                    || (Get<bool>(def, "targetsLover") || (bool)Property(fixation, "WithLover") && target != null)
-                        && !LovePartnerRelationUtility.LovePartnerRelationExists(t.pawn, target)
-                    || fixation.GetType().Name == "Fixation_Step" && Property(fixation, "Step") == null
-                    || (bool)AccessTools.Method(SD("FixationSystem"), "HeadGone").Invoke(null, new[] { fixation }))
-                    fixation = null;
-                else if (fixation.GetType().Name == "Fixation_Step")
-                    RemapIds(Get<List<int>>(fixation, "countedWith"), t.Id, t.destination);
-            }
-            Set(data, "active", fixation);
-            if (fixation == null)
-                SD("FixationMoments").GetMethod("ClearStage").Invoke(null, new object[] { t.pawn });
-        }
-
-        private static bool ValidDefinition(object data, Def def)
-        {
-            if (def == null || Get<object>(def, "theme") is not { } theme || !(bool)Property(theme, "IsActive"))
-                return false;
-            if (!(bool)SD("FixationSystem").GetMethod("Prerequisites").Invoke(null, new[] { data, def }))
-                return false;
-            var kind = Get<object>(def, "kind");
-            var settings = Property(SD("SDMod"), "Settings");
-            if (!(bool)settings.GetType().GetMethod("KindEnabled").Invoke(settings, new[] { kind }))
-                return false;
-            var pawn = Get<Pawn>(data, "pawn");
-            bool Has(object id) => id != null && (bool)SD("SDIdentity").GetMethod("Has").Invoke(null, new[] { pawn, id });
-            if (Has(Get<object>(def, "notForIdentity")))
-                return false;
-            var identity = Get<object>(def, "identity");
-            return kind.ToString() switch
-            {
-                "Expression" => Has(identity),
-                "LettingGo" => Has(identity) && !(bool)SD("SDIdentity").GetMethod("IsPermanent").Invoke(null, new[] { pawn, identity }),
-                "TurningPoint" or "Growth" => !Has(identity),
-                _ => true
-            };
         }
     }
 }

@@ -10,34 +10,66 @@ namespace PawnSnapshot
         private string acts;
         private string wishes;
         private string quirks;
+        private bool quirksPending;
+        private bool restoreFailed;
         private int pendingPawnId = -1;
+        private int guestPawnId = -1;
+        private WeakReference guestProfile;
+        [ThreadStatic] private static Pawn reading;
+        [ThreadStatic] private static object profile;
         public IExposable memories;
         public bool duplicate;
         public bool HasProfile => tracks != null;
         public bool Pending => pendingPawnId != -1;
+        public bool QuirksPending => quirksPending;
+        public bool RestoreFailed => restoreFailed;
+        public bool CaptureFailed { get; private set; }
 
         public ShameAndDesireCompatibilityEntry() { }
 
         public ShameAndDesireCompatibilityEntry(string modIdentifier) : base(modIdentifier) { }
 
-        public override void FetchData(Pawn pawn)
+        public static object CarryProfile(Pawn pawn) => pawn == reading ? profile : null;
+        public static object ExistingProfile(Pawn pawn) => ShameAndDesire.Existing(pawn);
+
+        public override void FetchData(Pawn pawn) => Capture(pawn, false);
+
+        public void RefreshQuirks(Pawn pawn) => Capture(pawn, true);
+
+        private void Capture(Pawn pawn, bool quirksOnly)
         {
-            if (pawn.Dead || pendingPawnId == pawn.thingIDNumber)
+            if (pawn == null || pawn.Dead && HasProfile || pendingPawnId == pawn.thingIDNumber)
                 return;
 
+            var previous = (reading, profile);
             try
             {
-                if (!ShameAndDesire.Allowed(pawn) || ShameAndDesire.Find(pawn) == null)
+                CaptureFailed = false;
+                var data = quirksOnly ? null : ExistingProfile(pawn);
+                if (data == null)
+                {
+                    if (!quirksPending && !pawn.Dead && !pawn.Discarded && ShameAndDesire.Allowed(pawn))
+                    {
+                        var personal = ShameAndDesire.CaptureQuirks(pawn);
+                        if (!HasProfile && !string.IsNullOrEmpty(personal))
+                            tracks = ladders = acts = wishes = string.Empty;
+                        if (HasProfile)
+                            StoreQuirks(personal);
+                    }
                     return;
+                }
+                (reading, profile) = (pawn, data);
 
-                var capturedQuirks = ShameAndDesire.CaptureQuirks(pawn);
+                var capturedQuirks = quirksPending ? null : ShameAndDesire.CaptureQuirks(pawn);
                 var capturedTracks = ShameAndDesire.Tracks.write(pawn);
                 var capturedLadders = ShameAndDesire.Ladders.write(pawn);
                 var capturedActs = ShameAndDesire.Acts.write(pawn);
                 var capturedWishes = ShameAndDesire.Wishes.write(pawn);
 
                 pendingPawnId = -1;
-                quirks = capturedQuirks;
+                TrackGuest(pawn, data);
+                restoreFailed = false;
+                StoreQuirks(capturedQuirks);
                 tracks = capturedTracks;
                 ladders = capturedLadders;
                 acts = capturedActs;
@@ -45,13 +77,28 @@ namespace PawnSnapshot
             }
             catch (Exception exception)
             {
+                CaptureFailed = true;
                 Log.WarningOnce("[Altered Carbon] Could not capture Shame & Desire data: " + exception, 5402160);
             }
+            finally
+            {
+                (reading, profile) = previous;
+            }
+        }
+
+        private void StoreQuirks(string personal)
+        {
+            if (personal != null)
+                quirks = personal;
+            else if (quirks != null)
+                quirksPending = true;
         }
 
         public void ClearForEmptySleeve()
         {
-            pendingPawnId = -1;
+            quirksPending = restoreFailed = CaptureFailed = false;
+            guestPawnId = pendingPawnId = -1;
+            guestProfile = null;
             tracks = ladders = acts = wishes = quirks = string.Empty;
             duplicate = false;
             memories = null;
@@ -65,47 +112,95 @@ namespace PawnSnapshot
             Restore(pawn);
         }
 
-        public void RestoreIfPending(Pawn pawn)
+        private void TrackGuest(Pawn pawn, object data)
         {
-            if (pendingPawnId == pawn.thingIDNumber)
-                Restore(pawn);
+            if (!ShameAndDesire.IsGuest(data))
+            {
+                guestPawnId = -1;
+                guestProfile = null;
+                return;
+            }
+            guestPawnId = pawn.thingIDNumber;
+            if (guestProfile?.Target != data)
+                guestProfile = new WeakReference(data);
         }
 
-        private void Restore(Pawn pawn)
+        public bool RestoreIfPending(Pawn pawn, object data)
         {
-            pendingPawnId = -1;
+            if (reading == pawn || pawn.Dead || pawn.Discarded)
+                return false;
+            if (Pending)
+            {
+                if (pendingPawnId != pawn.thingIDNumber)
+                    return false;
+            }
+            else if (guestPawnId != pawn.thingIDNumber || guestProfile?.Target == data)
+            {
+                if (quirksPending)
+                    Restore(pawn, data);
+                if (guestPawnId == pawn.thingIDNumber)
+                    TrackGuest(pawn, data);
+                return false;
+            }
+            Restore(pawn);
+            return !Pending;
+        }
+
+        public void MarkRestoreFailed(Pawn pawn)
+        {
+            pendingPawnId = pawn.thingIDNumber;
+            guestPawnId = -1;
+            guestProfile = null;
+            restoreFailed = true;
+        }
+
+        private void Restore(Pawn pawn, object quirkProfile = null)
+        {
+            var previous = (reading, profile);
             try
             {
+                if (quirkProfile == null)
+                {
+                    pendingPawnId = pawn.thingIDNumber;
+                    guestPawnId = -1;
+                    guestProfile = null;
+                }
                 if (!ShameAndDesire.Allowed(pawn))
+                    return;
+
+                (reading, profile) = (pawn, null);
+                profile = quirkProfile ?? ShameAndDesire.For(pawn) ?? ShameAndDesire.FindGuest(pawn);
+                if (profile == null)
+                    return;
+
+                if (quirkProfile != null)
                 {
-                    pendingPawnId = pawn.thingIDNumber;
+                    ShameAndDesire.RestoreProfile(pawn, profile, quirks, out quirksPending);
                     return;
                 }
 
-                var data = ShameAndDesire.For(pawn);
-                if (data == null)
-                {
-                    pendingPawnId = pawn.thingIDNumber;
-                    return;
-                }
-
-                ShameAndDesire.RestoreQuirks(pawn, data, quirks);
-                ShameAndDesire.ClearProgress(data);
-                ShameAndDesire.Tracks.read(pawn, tracks);
-                ShameAndDesire.Ladders.read(pawn, ladders);
-                ShameAndDesire.Acts.read(pawn, acts);
-                ShameAndDesire.Wishes.read(pawn, wishes);
+                ShameAndDesire.RestoreProfile(pawn, profile, quirks, out quirksPending, tracks, ladders, acts, wishes);
+                TrackGuest(pawn, profile);
+                pendingPawnId = -1;
+                restoreFailed = false;
             }
             catch (Exception exception)
             {
+                if (quirkProfile == null)
+                    MarkRestoreFailed(pawn);
                 Log.WarningOnce("[Altered Carbon] Could not restore Shame & Desire data: " + exception, 5402161);
+            }
+            finally
+            {
+                (reading, profile) = previous;
             }
         }
 
         public override void CopyFrom(ModCompatibilityEntry other)
         {
             var source = (ShameAndDesireCompatibilityEntry)other;
-            pendingPawnId = -1;
+            guestPawnId = pendingPawnId = -1;
+            guestProfile = null;
             memories = source.memories is ICloneable stored ? (IExposable)stored.Clone() : source.memories;
             duplicate = source.duplicate;
             tracks = source.tracks;
@@ -113,6 +208,8 @@ namespace PawnSnapshot
             acts = source.acts;
             wishes = source.wishes;
             quirks = source.quirks;
+            quirksPending = source.quirksPending;
+            restoreFailed = CaptureFailed = false;
         }
 
         public override void ExposeData()
@@ -123,7 +220,12 @@ namespace PawnSnapshot
             Scribe_Values.Look(ref acts, "acts");
             Scribe_Values.Look(ref wishes, "wishes");
             Scribe_Values.Look(ref quirks, "quirks");
-            Scribe_Values.Look(ref pendingPawnId, "pendingPawnId", -1);
+            Scribe_Values.Look(ref quirksPending, "quirksPending");
+            Scribe_Values.Look(ref restoreFailed, "restoreFailed");
+            int waiting = guestPawnId != -1 ? guestPawnId : pendingPawnId;
+            Scribe_Values.Look(ref waiting, "pendingPawnId", -1);
+            if (Scribe.mode != LoadSaveMode.Saving)
+                pendingPawnId = waiting;
             if (isActive)
             {
                 Scribe_Deep.Look(ref memories, "memories");
