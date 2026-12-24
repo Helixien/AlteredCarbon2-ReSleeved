@@ -334,7 +334,7 @@ namespace AlteredCarbon
                     harem.pending = true;
                 }
                 if (type != null && data != null && !refresh)
-                    ReplaceTheme(data, type, WithPregnancy(t.pawn, data, type, null), () => { });
+                    ReplaceHaremTheme(t.pawn, data, type, null, () => { });
                 return;
             }
             if (refresh && !t.temporary && harem?.pending != true && ExistingTheme(data, type) != null)
@@ -342,8 +342,7 @@ namespace AlteredCarbon
             bool projection = t.temporary && ShameAndDesire_Patch.Returning == null
                 && t.pawn.HasRemoteStack(out var channel) && channel.Needlecasted;
             int departed = harem?.departed > 0 ? harem.departed : t.source;
-            var incoming = WithPregnancy(t.pawn, data, type, harem?.Personal(type));
-            ReplaceTheme(data, type, incoming, () =>
+            ReplaceHaremTheme(t.pawn, data, type, harem?.Personal(type), () =>
             {
                 if (!t.temporary && !t.copy && departed != t.destination)
                 {

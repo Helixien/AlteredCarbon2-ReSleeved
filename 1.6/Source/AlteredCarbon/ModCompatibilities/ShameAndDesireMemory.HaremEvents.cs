@@ -77,18 +77,21 @@ namespace AlteredCarbon
                 }
         }
 
-        private static object WithPregnancy(Pawn pawn, object profile, Type type, object incoming)
+        private static void ReplaceHaremTheme(Pawn pawn, object profile, Type type, object incoming, Action initialize)
         {
-            var saved = SleevePregnancy.Read(ExistingTheme(profile, type));
-            if (saved == null && !pregnancies.TryGetValue(pawn, out saved))
-                return incoming;
-            incoming ??= Activator.CreateInstance(type);
-            Set(incoming, "headPregnancy", saved.id);
-            Set(incoming, "headPregnancyOther", saved.other?.Discarded == true ? null : saved.other);
-            Set(incoming, "headPregnancyNoticed", saved.noticed);
-            Set(incoming, "headPregnancyTick", saved.tick);
-            pregnancies.Remove(pawn);
-            return incoming;
+            pregnancies.TryGetValue(pawn, out var cached);
+            var saved = SleevePregnancy.Read(ExistingTheme(profile, type)) ?? cached;
+            if (saved != null)
+            {
+                incoming ??= Activator.CreateInstance(type);
+                Set(incoming, "headPregnancy", saved.id);
+                Set(incoming, "headPregnancyOther", saved.other?.Discarded == true ? null : saved.other);
+                Set(incoming, "headPregnancyNoticed", saved.noticed);
+                Set(incoming, "headPregnancyTick", saved.tick);
+            }
+            ReplaceTheme(profile, type, incoming, initialize);
+            if (cached != null && pregnancies.TryGetValue(pawn, out var current) && ReferenceEquals(cached, current))
+                pregnancies.Remove(pawn);
         }
 
         private static IEnumerable<object> Chambers()
