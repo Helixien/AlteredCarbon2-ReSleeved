@@ -67,7 +67,12 @@ namespace AlteredCarbon
                             ids[i] = id;
                             continue;
                         }
-                        if (ticks[i] > ticks[match])
+                        if (people == "pairOther" && Math.Abs((long)ticks[i] - ticks[match]) <= Get<int>(SD("SDPawnData"), "PairMemoryTicks"))
+                        {
+                            ticks[match] = Math.Max(ticks[i], ticks[match]);
+                            details[match] = Math.Max((int)details[i], (int)details[match]);
+                        }
+                        else if (ticks[i] > ticks[match])
                         {
                             ticks[match] = ticks[i];
                             details[match] = details[i];
@@ -286,6 +291,8 @@ namespace AlteredCarbon
         {
             try
             {
+                LeaveInfidelity(pawn.thingIDNumber);
+                LeaveCourt(pawn);
                 RemapOthers(new Transfer(pawn.thingIDNumber, pawn, false, clearing: true));
                 ShameAndDesire_Patch.RestoreThoughts.ForgetOccupant(pawn);
             }
@@ -297,6 +304,8 @@ namespace AlteredCarbon
 
         private static void RemapOthers(Transfer t)
         {
+            if (t.Move)
+                ForgetWitnesses(t.source);
             var reserved = t.returning?.contacts.ToDictionary(contact => contact.holder);
             foreach (object data in Profiles())
             {
@@ -305,39 +314,53 @@ namespace AlteredCarbon
                     continue;
 
                 RemapViews(data, t);
+                RemapNights(data, t);
                 ReconcilePartners(data, t.Redirect, holder.thingIDNumber, t.source);
                 if (reserved != null && reserved.TryGetValue(holder.thingIDNumber, out var contact))
                     contact.Return(data, t.host);
 
-                var active = Get<object>(data, "active");
-                if (!t.Retained(holder, "target") && Replace(active, t, "target") && (t.clearing || !ValidFixation(data, active, true)))
-                {
-                    Set(data, "active", null);
-                    SD("FixationMoments").GetMethod("ClearStage").Invoke(null, new object[] { holder });
-                }
-                else if (active?.GetType().Name == "Fixation_Step" && !t.Retained(holder, "countedWith"))
-                    RemapIds(Get<List<int>>(active, "countedWith"), t.Redirect, holder.thingIDNumber, t.source);
-
                 if (!t.Retained(holder, "missedLover") && Replace(data, t, "missedLover") && t.pawn != null
                     && !t.clearing && !LovePartnerRelationUtility.LovePartnerRelationExists(holder, t.pawn))
                     Set(data, "missedLover", null);
-                if (!t.Retained(holder, "pending") && Replace(data, t, "pendingTalkWith", "pendingTalkAbout") && t.Replacement == null)
+                bool tracked = t.returning?.tracksTargets == true;
+                bool UpdateTalk(object item, string key, string to, string about, object original)
+                {
+                    if (!tracked)
+                        return !t.Retained(holder, key) && Replace(item, t, to, about);
+                    bool changed = !t.Retained(holder, key + ".to", original) && Replace(item, t, to);
+                    return (!t.Retained(holder, key + ".about", original) && Replace(item, t, about)) || changed;
+                }
+                if (UpdateTalk(data, tracked ? PendingKey(data) : "pending", "pendingTalkWith", "pendingTalkAbout",
+                    tracked ? Get<object>(data, "pendingLater") : null) && t.Replacement == null)
                     ClearTalk(data);
                 var waiting = Get<IList>(data, "talksLater");
                 for (int i = waiting.Count - 1; i >= 0; i--)
-                    if ((t.returning == null || !t.Retained(holder, TalkKey(waiting[i])))
-                        && Replace(waiting[i], t, "to", "about") && t.Replacement == null)
+                    if (UpdateTalk(waiting[i], t.returning == null ? null : TalkKey(waiting[i]), "to", "about", waiting[i])
+                        && t.Replacement == null)
                         waiting.RemoveAt(i);
 
                 foreach (var state in Get<IList>(data, "ladders"))
                 {
                     string key = t.returning == null ? null : Get<Def>(state, "def")?.defName;
-                    if (!t.Retained(holder, key + ".courting") && Replace(state, t, "courting") && t.Replacement == null)
+                    if (!t.Retained(holder, key + ".courting", state) && Replace(state, t, "courting") && t.Replacement == null)
                         Set(state, "refusals", 0);
-                    foreach (string field in new[] { "won", "progressWith" })
-                        if (!t.Retained(holder, key + "." + field))
-                            RemapIds(Get<List<int>>(state, field), t.Redirect, holder.thingIDNumber, t.source);
+                    if (!t.Retained(holder, key + ".won", state))
+                        RemapIds(Get<List<int>>(state, "won"), t.Redirect, holder.thingIDNumber, t.source);
+                    if (!t.Retained(holder, tracked ? StepKey(state, key) : key + ".progressWith", state))
+                        RemapIds(Get<List<int>>(state, "progressWith"), t.Redirect, holder.thingIDNumber, t.source);
                 }
+
+                var active = Get<object>(data, "active");
+                if (!t.Retained(holder, "target", active) && Replace(active, t, "target") && (t.clearing || !ValidFixation(data, active, true)))
+                {
+                {
+                    ClearWatch(active, holder);
+                    Set(data, "active", null);
+                }
+                    SD("FixationMoments").GetMethod("ClearStage").Invoke(null, new object[] { holder });
+                }
+                else if (active?.GetType().Name == "Fixation_Step" && !t.Retained(holder, "countedWith", active))
+                    RemapIds(Get<List<int>>(active, "countedWith"), t.Redirect, holder.thingIDNumber, t.source);
             }
 
             foreach (DictionaryEntry pair in Journals)
@@ -346,7 +369,7 @@ namespace AlteredCarbon
                         if (t.returning == null || t.returning.New(story, Get<int>(story, "tick")))
                         {
                             if (t.returning != null && t.pawn == null)
-                                RememberPage(t.returning, (int)pair.Key, story, t.host);
+                                RememberPage(t.returning, (int)pair.Key, Get<IList>(pair.Value, "entries"), story, t.source);
                             RemapStory(story, t);
                         }
 
@@ -400,6 +423,7 @@ namespace AlteredCarbon
                     UpdatePeople(viewing, "noticedBy", t);
                 }
                 var marks = Get<HashSet<string>>(encounter, "given");
+                RemapCourtMarks(marks, t);
                 string prefix = t.source + ":";
                 foreach (var mark in marks.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList())
                 {

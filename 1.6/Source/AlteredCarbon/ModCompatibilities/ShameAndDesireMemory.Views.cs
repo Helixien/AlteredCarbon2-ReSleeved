@@ -28,8 +28,7 @@ namespace AlteredCarbon
             }
         }
 
-        private static object ExistingViews(object data) => ViewData == null ? null :
-            Get<IList>(data, "themeData").Cast<object>().FirstOrDefault(ViewData.IsInstanceOfType);
+        private static object ExistingViews(object data) => ExistingTheme(data, ViewData);
 
         private static List<View> CaptureViews(object data)
         {

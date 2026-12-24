@@ -59,9 +59,101 @@ namespace AlteredCarbon
             }
         }
 
+        private static class DormantStacks
+        {
+            private static bool installed;
+
+            internal static void Loaded(ShameAndDesireCompatibilityEntry entry)
+            {
+                if (installed || entry.isActive)
+                    return;
+                try
+                {
+                    SetHooks(true);
+                    installed = true;
+                }
+                catch (Exception exception)
+                {
+                    SetHooks(false);
+                    Log.WarningOnce("[Altered Carbon] Could not preserve dormant Shame & Desire stacks: " + exception, 5402170);
+                }
+            }
+
+            private static void SetHooks(bool enable)
+            {
+                Hook(typeof(NeuralData), nameof(NeuralData.CopyOriginalData), nameof(CopyProfile));
+                Hook(typeof(NeuralData), nameof(NeuralData.CopyDataFrom), nameof(MarkCopy));
+                Hook(typeof(NeuralData), nameof(NeuralData.OverwritePawn), nameof(QueueRestore));
+                Hook(typeof(Game), nameof(Game.Dispose), nameof(Unload));
+
+                void Hook(Type type, string name, string handler)
+                {
+                    var original = AccessTools.Method(type, name);
+                    var method = AccessTools.Method(typeof(DormantStacks), handler);
+                    if (enable)
+                        AC_Utils.harmony.Patch(original, postfix: new HarmonyMethod(method));
+                    else if (original != null && method != null)
+                        AC_Utils.harmony.Unpatch(original, method);
+                }
+            }
+
+            private static void Unload(Game __instance)
+            {
+                if (Current.Game != null && __instance != Current.Game)
+                    return;
+                SetHooks(false);
+                installed = false;
+            }
+
+            private static ShameAndDesireCompatibilityEntry Dormant(NeuralData data)
+            {
+                if (data?.modCompatibilityEntries != null)
+                    foreach (var entry in data.modCompatibilityEntries)
+                        if (entry is ShameAndDesireCompatibilityEntry { isActive: false } stored)
+                            return stored;
+                return null;
+            }
+
+            private static void CopyProfile(NeuralData __instance, NeuralData other)
+            {
+                if (__instance == other)
+                    return;
+                var source = Dormant(other);
+                var target = Dormant(__instance);
+                if (source == null)
+                {
+                    if (target != null)
+                        __instance.modCompatibilityEntries.Remove(target);
+                    return;
+                }
+                var copy = new ShameAndDesireCompatibilityEntry { modIdentifier = source.modIdentifier };
+                copy.CopyFrom(source);
+                if (target == null)
+                    (__instance.modCompatibilityEntries ??= new()).Add(copy);
+                else
+                    __instance.modCompatibilityEntries[__instance.modCompatibilityEntries.IndexOf(target)] = copy;
+            }
+
+            private static void MarkCopy(NeuralData __instance, NeuralData other, bool isDuplicateOperation)
+            {
+                if (isDuplicateOperation && __instance != other)
+                    Dormant(__instance)?.MarkDormantCopy();
+            }
+
+            private static void QueueRestore(NeuralData __instance, Pawn pawn, bool changeGlobalData)
+            {
+                if (changeGlobalData && pawn != null && __instance.hostPawn == pawn && Dormant(__instance) is { } entry
+                    && !__instance.IsDummyPawn(pawn) && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
+                    entry.AwaitInstallation(pawn);
+            }
+        }
+
         public static bool Prepare()
         {
-            if (!ModLister.AnyModActiveNoSuffix(["eagleowl.sd.core"]))
+            bool active = ModLister.AnyModActiveNoSuffix(["eagleowl.sd.core"]);
+            ShameAndDesireCompatibilityEntry.DormantLoaded = active
+                ? entry => (entry.memories as ShameAndDesireMemory)?.Duplicated() : DormantStacks.Loaded;
+            if (!active)
                 return false;
 
             if (admittedPawn == null)
@@ -85,14 +177,18 @@ namespace AlteredCarbon
         private static void OnAdmitted(object data)
         {
             if (!editing && !synthetic && admittedPawn.GetValue(data) is Pawn pawn && pawn != NeuralData.overwriting
-                && pawn.HasNeuralStack(out var stack) && stack.needleCastingInto?.Needlecasted != true
-                && !pawn.IsDummyPawn() && !pawn.IsEmptySleeve())
+                && !Excluded(pawn) && ResumeCastProfile(pawn, data)
+                && pawn.HasNeuralStack(out var stack) && stack.needleCastingInto?.Needlecasted != true)
                 RestorePending(pawn, InstalledEntry(stack), data);
         }
 
         private static ShameAndDesireCompatibilityEntry InstalledEntry(Hediff_NeuralStack stack)
         {
-            var data = ShameAndDesireMemory.Get<NeuralData>(stack, "neuralData");
+            return StoredEntry(ShameAndDesireMemory.Get<NeuralData>(stack, "neuralData"));
+        }
+
+        private static ShameAndDesireCompatibilityEntry StoredEntry(NeuralData data)
+        {
             return data?.modCompatibilityEntries?.OfType<ShameAndDesireCompatibilityEntry>().FirstOrDefault();
         }
 
@@ -106,10 +202,15 @@ namespace AlteredCarbon
             if (recover && !sameOwner && !entry.Pending)
                 return;
             if (!entry.RestoreIfPending(pawn, profile, recover && sameOwner))
+            {
+                if (!entry.Pending && !recover && !entry.duplicate && entry.memories is ShameAndDesireMemory installed)
+                    installed.ResumeThemes(pawn, profile);
                 return;
+            }
 
+            bool caster = !recover && entry.memories is ShameAndDesireMemory stored && stored.ReturningTo(pawn);
             bool refresh = !recover && retry && sameOwner;
-            ShameAndDesireMemory.Restore(entry, pawn, refresh, resuming: !recover && !retry);
+            ShameAndDesireMemory.Restore(entry, pawn, refresh, resuming: !recover && !retry, needlecast: caster);
             if (!entry.Pending)
                 entry.recoverAfterRemoval = false;
             if (entry.memories == null && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
@@ -121,24 +222,61 @@ namespace AlteredCarbon
             return data?.ModCompatibilityEntries.OfType<ShameAndDesireCompatibilityEntry>().FirstOrDefault();
         }
 
-        private static void Capture(NeuralData data, Pawn pawn)
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.CopyFromPawn))]
+        private static void BeforeCapture(NeuralData __instance,
+            out (ShameAndDesireCompatibilityEntry entry, ShameAndDesireCompatibilityEntry previous) __state)
         {
-            var entry = Entry(data);
-            entry?.FetchData(pawn);
-            ShameAndDesireMemory.Capture(entry, pawn);
+            var entry = Entry(__instance);
+            __state = (entry, entry?.CaptureBackup());
         }
 
-        [HarmonyPostfix]
+        [HarmonyFinalizer]
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.CopyFromPawn))]
-        private static void CaptureMemories(NeuralData __instance, Pawn pawn)
+        private static void FinishCapture(NeuralData __instance, Pawn pawn, Exception __exception,
+            (ShameAndDesireCompatibilityEntry entry, ShameAndDesireCompatibilityEntry previous) __state)
+        {
+            if (__state.entry == null)
+                return;
+            bool skipped = false;
+            bool failed = true;
+            try
+            {
+                if (__exception == null)
+                {
+                    skipped = !CaptureMemories(__instance, pawn);
+                    failed = __state.entry.CaptureFailed;
+                }
+            }
+            finally
+            {
+                if (failed || skipped)
+                    __state.entry.RollbackCapture(__state.previous, failed);
+            }
+        }
+
+        private static bool CaptureMemories(NeuralData data, Pawn pawn)
         {
             if (pawn == null || pawn.IsDummyPawn() || synthetic)
-                return;
-            RestoreThoughts.Detach(__instance);
+                return false;
+            RestoreThoughts.Detach(data);
+            if (RecoveringCast(pawn, out _) != null)
+                return false;
+            if (castProfiles.TryGetValue(pawn, out var pending) && pending.entry.Pending)
+            {
+                if (pending.projecting || Returning?.pawn == pawn)
+                    return false;
+                Entry(data)?.CopyFrom(pending.entry);
+                return true;
+            }
             if (pawn.HasRemoteStack(out var remote) && remote.Needlecasted
                 && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
-                return;
-            ShameAndDesireMemory.Capture(Entry(__instance), pawn);
+                return false;
+            var entry = Entry(data);
+            if (pending != null)
+                entry?.PreservePendingQuirks(pending.entry);
+            ShameAndDesireMemory.Capture(entry, pawn);
+            return true;
         }
 
         [HarmonyPostfix]
@@ -205,6 +343,8 @@ namespace AlteredCarbon
             if (__instance.PawnID == pawn.thingIDNumber && Recipe_InstallNeuralStack.pawnToInstallStack != pawn && !temporary)
                 return;
 
+            if (!temporary || Returning == null)
+                castProfiles.Remove(pawn);
             var entry = Entry(__instance);
             if (entry is { HasProfile: false, memories: null } && __instance.PawnID > 0)
                 ShameAndDesireMemory.RecoverArchive(entry, __instance.PawnID, __instance.hostPawn);
@@ -227,12 +367,14 @@ namespace AlteredCarbon
                     Log.WarningOnce("[Altered Carbon] Could not separate Shame & Desire needlecasting history: " + ex, 5402169);
                 }
             }
+            if (temporary && Returning?.pawn == pawn && Returning.originalPawnData == __instance)
+                ShameAndDesireMemory.LeaveInfidelity(pawn.thingIDNumber);
             if (!temporary && (__instance.PawnID != pawn.thingIDNumber
                 || entry.memories is ShameAndDesireMemory memory && memory.Borrowed(pawn)))
                 ShameAndDesireMemory.Displace(pawn);
             if (entry.memories == null || !ShameAndDesireMemory.Eligible(pawn))
             {
-                ShameAndDesireMemory.Vacate(pawn);
+                ShameAndDesireMemory.Vacate(pawn, preserveBody: temporary);
                 if (!entry.HasProfile)
                 {
                     bool duplicate = entry.duplicate;
@@ -252,6 +394,11 @@ namespace AlteredCarbon
             bool refresh = __instance.PawnID == pawn.thingIDNumber && __instance.hostPawn == pawn
                 && !(entry?.memories is ShameAndDesireMemory memory && memory.Borrowed(pawn));
             ShameAndDesireMemory.Restore(entry, pawn, refresh);
+            if (Returning?.pawn == pawn && Returning.originalPawnData == __instance)
+                RememberCastProfile(pawn, entry, projecting: false);
+            else if (Returning == null && AlteredCarbonManager.Instance.suppressBodyChangeRegistration
+                && pawn.HasRemoteStack(out var remote) && remote.Needlecasted && remote.originalPawnData != __instance)
+                RememberCastProfile(pawn, entry, projecting: true);
             if (entry is { duplicate: true, memories: null, Pending: false } && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
                 entry.duplicate = false;
         }
@@ -264,9 +411,9 @@ namespace AlteredCarbon
                 return;
 
             if (__instance.HasNeuralStack(out var stack))
-                Capture(stack.NeuralData, stack.needleCastingInto?.pawn ?? __instance);
+                ShameAndDesireMemory.CaptureProfile(Entry(stack.NeuralData), stack.needleCastingInto?.pawn ?? __instance);
             else if (__instance.HasRemoteStack(out var remote) && remote.Needlecasted)
-                Capture(remote.Source.NeuralData, __instance);
+                ShameAndDesireMemory.CaptureProfile(Entry(remote.Source.NeuralData), __instance);
         }
 
         [HarmonyPrefix]
@@ -275,19 +422,56 @@ namespace AlteredCarbon
         {
             if (__instance.def == AC_DefOf.AC_ArchotechStack && !__instance.preventSpawningStack
                 && !__instance.preventKill && !__instance.pawn.Dead)
-                Capture(__instance.NeuralData, __instance.needleCastingInto?.pawn ?? __instance.pawn);
+                ShameAndDesireMemory.CaptureProfile(Entry(__instance.NeuralData), __instance.needleCastingInto?.pawn ?? __instance.pawn);
+        }
+
+        private static void RecoverFromImplant(Pawn pawn, NeuralData other, ShameAndDesireCompatibilityEntry target)
+        {
+            if (pawn.IsEmptySleeve() || !pawn.HasNeuralStack(out var stack)
+                || InstalledEntry(stack) is not { HasProfile: true } backup || Entry(other) != backup)
+                return;
+
+            bool waiting = backup.PendingFor(pawn);
+            bool sameOwner = backup.memories is ShameAndDesireMemory memory && memory.BelongsTo(pawn);
+            if (!waiting && (backup.Pending || backup.memories != null && !sameOwner))
+                return;
+
+            if (target.CaptureFailed || backup.recoverAfterRemoval || backup.RestoreFailed)
+            {
+                target.CopyFrom(backup);
+                return;
+            }
+            if (waiting || !target.HasProfile || target.memories == null && sameOwner)
+            {
+                target.CopyFrom(backup);
+                if (sameOwner && ShameAndDesireCompatibilityEntry.ExistingProfile(pawn) == null)
+                {
+                    if (waiting)
+                        ShameAndDesireMemory.Capture(target, pawn);
+                    else
+                        ShameAndDesireMemory.CaptureProfile(target, pawn, installed: true);
+                }
+                return;
+            }
+            target.PreservePendingQuirks(backup);
         }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.CopyOriginalData))]
         private static void RecoverFromCorpse(NeuralData __instance, NeuralData other)
         {
-            if (__instance.hostPawn?.Dead != true || Entry(__instance) is not { } target)
+            var pawn = __instance.hostPawn;
+            if (pawn == null || pawn.IsDummyPawn() || synthetic || Entry(__instance) is not { } target)
                 return;
+            if (!pawn.Dead)
+            {
+                RecoverFromImplant(pawn, other, target);
+                return;
+            }
             if (Entry(other) is { HasProfile: true } stored && (stored.memories != null || stored.Pending || !target.HasProfile))
                 target.CopyFrom(stored);
             else if (!target.HasProfile)
-                ShameAndDesireMemory.RecoverArchive(target, __instance.PawnID, __instance.hostPawn);
+                ShameAndDesireMemory.RecoverArchive(target, __instance.PawnID, pawn);
         }
     }
 }

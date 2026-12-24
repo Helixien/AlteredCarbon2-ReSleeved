@@ -17,7 +17,12 @@ namespace AlteredCarbon
             copy.cast = cast?.Copy();
             copy.visits = visits?.ConvertAll(visit => visit.Copy());
             copy.deferred = deferred?.ConvertAll(page => page.Copy());
+            copy.deferredThoughts = deferredThoughts?.ConvertAll(item => item.Copy());
             copy.progress = progress?.DetachedCopy();
+            copy.preferences = preferences?.Copy();
+            copy.exposure = exposure?.Copy();
+            copy.infidelity = infidelity?.Copy();
+            copy.harem = harem?.Copy();
             copy.views = views?.ConvertAll(item => item == null ? null : CopyListHelper.Clone(item));
             copy.active = active?.DetachedCopy();
             copy.lastEnded = lastEnded?.DetachedCopy();
@@ -66,7 +71,9 @@ namespace AlteredCarbon
             return result;
         }
 
-        private static void RemapStored(Transfer t)
+        private static void RemapStored(Transfer t) => VisitStored(data => RemapSnapshot(data, t));
+
+        private static void VisitStored(Action<NeuralData> visit)
         {
             var manager = AlteredCarbonManager.Instance;
             var handled = new HashSet<NeuralData>();
@@ -103,7 +110,7 @@ namespace AlteredCarbon
                 Update(data.neuralDataRewritten);
                 try
                 {
-                    RemapSnapshot(data, t);
+                    visit(data);
                 }
                 catch (Exception ex)
                 {
@@ -127,8 +134,8 @@ namespace AlteredCarbon
                     for (int i = 0; i < saved.journal.Count; i++)
                     {
                         var record = saved.journal[i];
-                        if (visit.During(record, "j" + i, "tick") && !t.returning.pages.Any(page => page.holder == saved.owner && page.Matches(record.value)))
-                            t.returning.pages.Add(DeferredPage.From(record, t.source, saved.owner));
+                        if (visit.During(record, "j" + i, "tick"))
+                            RememberPage(t.returning, saved.owner, saved.journal, record, t.source);
                     }
             }
             saved.RemapContacts(t, visit);
@@ -139,6 +146,10 @@ namespace AlteredCarbon
                 if (saved.visits.Count == 0)
                     saved.visits = null;
             }
+            if (t.reconnect != null && !entry.duplicate)
+                foreach (var item in t.reconnect)
+                    if (item.holder == saved.owner)
+                        item.Restore(data.thoughts ??= new(), null, t.pawn);
             if (data.thoughts == null)
                 return;
             for (int i = data.thoughts.Count - 1; i >= 0; i--)
@@ -149,6 +160,8 @@ namespace AlteredCarbon
                     continue;
                 if (t.clearing)
                     data.thoughts.RemoveAt(i);
+                else if (visit != null && t.pawn == null && !entry.duplicate)
+                    DeferredThought.Detach(t.returning, saved.owner, data.thoughts, i);
                 else
                     thought.otherPawn = t.pawn;
             }
@@ -156,8 +169,17 @@ namespace AlteredCarbon
 
         private void RemapContacts(Transfer t, Visit visit = null)
         {
-            bool Keep(string key) => visit?.retained.Contains(key) == true;
+            infidelity?.Remap(t);
+            harem?.Remap(t);
+            bool tracked = visit != null && t.returning?.tracksTargets == true;
+            bool Keep(string key, string item) => visit?.retained.Contains(key) == true && (!tracked || visit.before.Contains(item));
 
+            if (deferredThoughts != null && visit == null)
+            {
+                deferredThoughts.RemoveAll(item => t.clearing && item.holder == t.source);
+                foreach (var item in deferredThoughts)
+                    item.holder = t.Redirect(item.holder);
+            }
             if (deferred != null && visit == null)
             {
                 deferred.RemoveAll(page => t.clearing && page.holder == t.source);
@@ -166,6 +188,7 @@ namespace AlteredCarbon
             }
             if (t.returning == null)
                 cast?.MoveHolder(t.source, t.Redirect(t.source));
+            RemapNights(this, t);
             ReconcilePartners(this, t.Redirect, owner, t.source);
             if (views != null)
             {
@@ -180,22 +203,24 @@ namespace AlteredCarbon
                     active = null;
                 else
                 {
-                    if (!Keep("target"))
+                    if (!Keep("target", "f0"))
                         active.Remap(t);
-                    if (active.value?.GetType().Name == "Fixation_Step" && !Keep("countedWith"))
+                    if (active.value?.GetType().Name == "Fixation_Step" && !Keep("countedWith", "f0"))
                         RemapIds(Get<List<int>>(active.value, "countedWith"), t.Redirect, owner, t.source);
                 }
             }
-            foreach (var state in ladders)
+            for (int i = 0; i < ladders.Count; i++)
             {
+                var state = ladders[i];
+                string item = tracked ? "l" + i : null;
                 string key = visit == null || state.value == null ? null : Get<Def>(state.value, "def")?.defName;
-                if (!Keep(key + ".courting"))
+                if (!Keep(key + ".courting", item))
                     state.Remap(t);
                 if (state.value == null)
                     continue;
-                if (!Keep(key + ".won"))
+                if (!Keep(key + ".won", item))
                     RemapIds(Get<List<int>>(state.value, "won"), t.Redirect, owner, t.source);
-                if (!Keep(key + ".progressWith"))
+                if (!Keep(tracked ? StepKey(state.value, key) : key + ".progressWith", item))
                     RemapIds(Get<List<int>>(state.value, "progressWith"), t.Redirect, owner, t.source);
             }
 
@@ -214,9 +239,16 @@ namespace AlteredCarbon
             }
             else
             {
-                foreach (var talk in talks)
-                    if (talk.value != null && !Keep(TalkKey(talk.value)))
-                        talk.Remap(t);
+                for (int i = 0; i < talks.Count; i++)
+                {
+                    var talk = talks[i];
+                    if (talk.value == null)
+                        continue;
+                    string key = TalkKey(talk.value);
+                    for (int role = 0; role < talk.People.Count; role++)
+                        if (!Keep(tracked ? key + (role == 0 ? ".to" : ".about") : key, "q" + i))
+                            talk.People[role] = t.Redirect(talk.People[role]);
+                }
                 ReturnRecords(journal, "j", "tick");
                 ReturnRecords(observed, "r", "GameTick");
                 ReturnRecords(observers, "d", "GameTick");
@@ -288,12 +320,13 @@ namespace AlteredCarbon
                 {
                     int expiry = cooldowns[key];
                     cooldowns.Remove(key);
-                    if (!t.clearing && RemapCooldown(key, t.Redirect) is string updated)
+                    if (!t.clearing && RemapCooldown(key, t.Redirect) is string updated
+                        && (!cooldowns.TryGetValue(updated, out int later) || later < expiry))
                         cooldowns[updated] = expiry;
                 }
         }
 
-        internal static void Vacate(Pawn pawn)
+        internal static void Vacate(Pawn pawn, bool preserveBody = false)
         {
             if (pawn == null || pawn.IsDummyPawn())
                 return;
@@ -302,6 +335,9 @@ namespace AlteredCarbon
                 if (Property(Component, "Instance") is not { } component)
                     return;
                 var id = pawn.thingIDNumber;
+                KeepPregnancy(pawn);
+                if (!preserveBody)
+                    LeaveCourt(pawn);
                 Get<IDictionary>(component, "byPawn").Remove(pawn);
                 Get<IDictionary>(component, "guests").Remove(pawn);
                 foreach (var name in new[] { "pawnData", "resting" })
@@ -320,12 +356,22 @@ namespace AlteredCarbon
                 }
                 Logs.Remove(id);
                 var pairs = Pairs;
+                var prior = preserveBody ? new Dictionary<long, object>() : null;
                 foreach (var key in pairs.Keys.Cast<long>().Where(key => (int)(key >> 32) == id || (int)key == id).ToList())
+                {
+                    prior?.Add(key, pairs[key]);
                     pairs.Remove(key);
+                }
+                var clearing = new Transfer(id, pawn, false, clearing: true);
+                if (preserveBody)
+                    KeepBodySightings(clearing, prior, pairs);
                 if (Histories[id] is { } history)
                     foreach (var field in SeenFields)
                         Set(history, field, false);
-                ClearNews(new Transfer(id, pawn, false, clearing: true));
+                ClearNews(clearing);
+                ForgetPreferences(pawn);
+                ClearExposure(pawn);
+                LeaveInfidelity(id);
                 SD("Detection.PawnFacts").GetMethod("Forget").Invoke(null, new object[] { pawn });
             }
             catch (Exception ex)

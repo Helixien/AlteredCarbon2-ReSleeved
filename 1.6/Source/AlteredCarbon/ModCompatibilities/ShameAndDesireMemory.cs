@@ -35,9 +35,15 @@ namespace AlteredCarbon
                 Scribe_Collections.Look(ref visits, "visitingMinds", LookMode.Deep);
             Scribe_Values.Look(ref independentCast, "independentCast");
             Scribe_Collections.Look(ref deferred, "castPages", LookMode.Deep);
+            if (Scribe.mode != LoadSaveMode.Saving || deferredThoughts != null)
+                Scribe_Collections.Look(ref deferredThoughts, "castThoughts", LookMode.Deep);
             Scribe_Deep.Look(ref progress, "progress");
+            ExposeThemes();
             Scribe_Collections.Look(ref views, "views", LookMode.Deep);
-            Scribe_Deep.Look(ref active, "active");
+            if (ThemeGoal.ReadLegacy() is { } legacy)
+                active = legacy;
+            else
+                Scribe_Deep.Look(ref active, "active");
             Scribe_Deep.Look(ref lastEnded, "lastEnded");
             Scribe_Values.Look(ref pending, "pending");
             Scribe_Values.Look(ref fixationCooldownUntil, "fixationCooldownUntil");
@@ -127,6 +133,8 @@ namespace AlteredCarbon
 
             public object Restore(Func<int, Pawn> resolve)
             {
+                if (value is ThemeGoal goal)
+                    return goal.Restore(people, resolve);
                 int index = 0;
                 return value == null ? null : Copy(value, _ => resolve(people[index++]));
             }
@@ -134,6 +142,8 @@ namespace AlteredCarbon
             public static IExposable Copy(IExposable source, Func<Pawn, Pawn> map)
             {
                 var copy = CopyListHelper.Clone(source);
+                if (source is ThemeGoal)
+                    return copy;
                 switch (source.GetType().Name)
                 {
                     case "NarrativeEntry":
@@ -230,9 +240,7 @@ namespace AlteredCarbon
                         .FirstOrDefault(pawn => pawn?.thingIDNumber == id);
                 if (source == null || !source.Dead || source.IsDummyPawn() || source.IsEmptySleeve())
                     return;
-                entry.FetchData(source);
-                if (entry.HasProfile)
-                    Capture(entry, source);
+                CaptureProfile(entry, source);
             }
             catch (Exception ex)
             {
@@ -247,7 +255,7 @@ namespace AlteredCarbon
                 owner = id,
                 progress = Progress.Capture(data),
                 views = CaptureViews(data),
-                active = Record.Capture(Get<object>(data, "active")),
+                active = ThemeGoal.Capture(Get<object>(data, "active")),
                 lastEnded = Record.Capture(Get<object>(data, "lastEnded")),
                 pending = Get<Def>(data, "pending")?.defName,
                 fixationCooldownUntil = Get<int>(data, "fixationCooldownUntil"),
@@ -315,6 +323,26 @@ namespace AlteredCarbon
                 }
         }
 
+        internal static void CaptureProfile(ShameAndDesireCompatibilityEntry entry, Pawn pawn, bool installed = false)
+        {
+            if (entry == null || ShameAndDesire_Patch.WaitingForCast(pawn))
+                return;
+            var previous = entry.CaptureBackup();
+            if (installed && ShameAndDesireCompatibilityEntry.ExistingProfile(pawn) == null)
+            {
+                entry.RefreshQuirks(pawn);
+                if (entry.memories is ShameAndDesireMemory memory && memory.BelongsTo(pawn))
+                    Capture(entry, pawn);
+            }
+            else
+            {
+                entry.FetchData(pawn);
+                Capture(entry, pawn);
+            }
+            if (entry.CaptureFailed)
+                entry.RollbackCapture(previous);
+        }
+
         public static void Capture(ShameAndDesireCompatibilityEntry entry, Pawn pawn, bool savingHost = false)
         {
             if (entry == null || entry.CaptureFailed || entry.RestoreFailed || pawn == null
@@ -326,7 +354,11 @@ namespace AlteredCarbon
                     && !entry.duplicate && !pawn.IsEmptySleeve() && Allowed(pawn) && Data(pawn) == null)
                 {
                     if (!entry.recoverAfterRemoval)
-                        installed.CaptureWorld(keepMissing: true);
+                    {
+                        var updated = (ShameAndDesireMemory)installed.MemberwiseClone();
+                        updated.CaptureWorld(keepMissing: true);
+                        entry.memories = updated;
+                    }
                     return;
                 }
                 if (entry.Pending)
@@ -343,7 +375,8 @@ namespace AlteredCarbon
                 if (data == null)
                 {
                     if (!savingHost && (entry.memories != null || !Allowed(pawn)
-                        || Journals[id] == null && Logs[id] == null || !OtherCasts(pawn).Any()))
+                        || (Journals[id] == null && Logs[id] == null || !OtherCasts(pawn).Any())
+                            && !HasPersonalThemeState(pawn) && !HasPact(id) && !HasCourtRecord(pawn)))
                         return;
                     data = Activator.CreateInstance(SD("SDPawnData"));
                     InitializeProfile(entry);
@@ -352,13 +385,16 @@ namespace AlteredCarbon
                 var snapshot = Snapshot(id, data);
                 snapshot.CaptureWorld();
                 var remote = ShameAndDesire_Patch.Returning;
-                if (!savingHost && (remote?.pawn == pawn || pawn.HasRemoteStack(out remote) && remote.Needlecasted))
+                bool projected = !savingHost && (remote?.pawn == pawn || pawn.HasRemoteStack(out remote) && remote.Needlecasted);
+                snapshot.CaptureThemes(pawn, data, entry.memories as ShameAndDesireMemory, projected ? remote : null);
+                if (projected)
                     snapshot.CaptureCast(remote, entry.memories as ShameAndDesireMemory);
                 snapshot.CaptureVisits(pawn);
                 entry.memories = snapshot;
             }
             catch (Exception ex)
             {
+                entry.CaptureFailed = true;
                 Log.WarningOnce("[Altered Carbon] Could not store Shame & Desire memories: " + ex, 5402162);
             }
         }
@@ -368,10 +404,14 @@ namespace AlteredCarbon
             private readonly Dictionary<int, Pawn> pawns = new();
             public readonly Pawn pawn;
             public readonly int source, destination;
+            public string sourceKey;
             public readonly bool copy, temporary, clearing;
             public readonly Cast returning;
+            public List<DeferredThought> reconnect;
             public readonly Pawn host;
-            public bool Retained(Pawn holder, string key) => returning?.retained.Contains(holder.thingIDNumber + ":" + key) == true;
+            public bool Retained(Pawn holder, string key, object item = null) =>
+                returning?.retained.Contains(holder.thingIDNumber + ":" + key) == true
+                && (!returning.tracksTargets || item == null || returning.before.Contains(item));
 
             public Transfer(Pawn host, Pawn caster, Cast session)
             {
@@ -387,14 +427,14 @@ namespace AlteredCarbon
             public int Redirect(int id) => id == source ? (clearing ? -1 : destination) : id;
             public bool Move => !copy && !temporary && source != destination;
 
-            public Transfer(int source, Pawn pawn, bool copy, bool clearing = false)
+            public Transfer(int source, Pawn pawn, bool copy, bool clearing = false, bool needlecast = false)
             {
                 this.source = source;
                 this.pawn = pawn;
                 this.copy = copy;
                 this.clearing = clearing;
                 destination = pawn.thingIDNumber;
-                temporary = AlteredCarbonManager.Instance.suppressBodyChangeRegistration;
+                temporary = needlecast || AlteredCarbonManager.Instance.suppressBodyChangeRegistration;
                 if (clearing)
                     return;
                 foreach (var other in PawnsFinder.AllMapsWorldAndTemporary_AliveOrDead)
@@ -461,13 +501,26 @@ namespace AlteredCarbon
                 owner = transfer.destination;
                 RemapContacts(move);
             }
+            if (themeOwner != null || preferences != null)
+                themeOwner = transfer.pawn.GetUniqueLoadID();
             originalOwner = 0;
             independentCast = false;
             deferred = null;
+            deferredThoughts = null;
             CaptureWorld();
         }
 
-        public static void Restore(ShameAndDesireCompatibilityEntry entry, Pawn pawn, bool refresh = false, bool resuming = false)
+        internal void AfterResurrection()
+        {
+            active = null;
+            lastActivityTick = Now;
+            foreach (var ladder in ladders)
+                if (ladder?.People?.Count > 0)
+                    ladder.People[0] = -1;
+        }
+
+        public static void Restore(ShameAndDesireCompatibilityEntry entry, Pawn pawn, bool refresh = false, bool resuming = false,
+            bool needlecast = false)
         {
             if (entry?.memories is not ShameAndDesireMemory memory || entry.RestoreFailed
                 || pawn.Dead || pawn.IsDummyPawn() || pawn.IsEmptySleeve())
@@ -477,22 +530,32 @@ namespace AlteredCarbon
                 if (!Allowed(pawn))
                     return;
                 var data = Data(pawn);
-                bool temporary = AlteredCarbonManager.Instance.suppressBodyChangeRegistration;
+                bool temporary = needlecast || AlteredCarbonManager.Instance.suppressBodyChangeRegistration;
                 bool waitingForGuest = entry.Pending && !temporary && data == null;
                 if (!waitingForGuest && (entry.Pending || data == null))
                     return;
 
                 refresh = !temporary && !entry.duplicate && (refresh || resuming && memory.HasInstalledHistory(pawn));
                 int source = memory.originalOwner != 0 ? memory.originalOwner : memory.owner;
-                var transfer = new Transfer(refresh ? pawn.thingIDNumber : source, pawn, entry.duplicate && !memory.independentCast);
+                var transfer = new Transfer(refresh ? pawn.thingIDNumber : source, pawn, entry.duplicate && !memory.independentCast, needlecast: temporary);
                 if (data != null && (memory.progress != null || memory.owner != transfer.destination))
                     (memory.progress ?? new Progress()).Restore(data);
+                transfer.sourceKey = memory.themeOwner;
+                if (data != null)
+                    memory.RestorePreferences(data, pawn);
                 if (transfer.Move)
                 {
+                    transfer.reconnect = memory.deferredThoughts;
                     RemapOthers(transfer);
                     if (memory.deferred != null)
                         foreach (var page in memory.deferred)
                             page.Attach(transfer);
+                    if (transfer.reconnect != null)
+                    {
+                        foreach (var item in transfer.reconnect)
+                            item.Attach(transfer);
+                        memory.deferredThoughts = null;
+                    }
                 }
                 transfer.BindSnapshot(memory.owner);
                 if (data != null)
@@ -503,6 +566,15 @@ namespace AlteredCarbon
                 if (!refresh || Journals[transfer.destination] == null)
                     memory.RestoreJournal(transfer);
                 memory.RestoreDetection(transfer, refresh);
+                memory.RestoreInfidelity(data, transfer, refresh);
+                memory.RestoreHarem(data, transfer, refresh);
+                if (data != null)
+                {
+                    memory.RestoreExposure(pawn);
+                    CheckPartTimers(pawn);
+                }
+                else
+                    ClearExposure(pawn);
                 if (!refresh)
                     memory.RestoreNews(transfer);
                 if (data != null)

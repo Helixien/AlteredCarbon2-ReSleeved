@@ -20,14 +20,17 @@ namespace PawnSnapshot
         [ThreadStatic] private static Pawn reading;
         [ThreadStatic] private static object profile;
         private string inactiveMemoriesXml;
+        private bool duplicatedWhileInactive;
+        public static Action<ShameAndDesireCompatibilityEntry> DormantLoaded;
         public IExposable memories;
         public bool duplicate;
         public bool recoverAfterRemoval;
         public bool HasProfile => tracks != null;
         public bool Pending => pendingPawnId != -1;
+        public bool PendingFor(Pawn pawn) => pendingPawnId == pawn.thingIDNumber;
         public bool QuirksPending => quirksPending;
         public bool RestoreFailed => restoreFailed;
-        public bool CaptureFailed { get; private set; }
+        public bool CaptureFailed { get; set; }
 
         public ShameAndDesireCompatibilityEntry() { }
 
@@ -104,7 +107,7 @@ namespace PawnSnapshot
             guestPawnId = pendingPawnId = -1;
             guestProfile = null;
             tracks = ladders = acts = wishes = quirks = string.Empty;
-            recoverAfterRemoval = duplicate = false;
+            recoverAfterRemoval = duplicate = duplicatedWhileInactive = false;
             memories = null;
             inactiveMemoriesXml = null;
         }
@@ -202,14 +205,33 @@ namespace PawnSnapshot
             }
         }
 
-        public override void CopyFrom(ModCompatibilityEntry other)
+        public ShameAndDesireCompatibilityEntry CaptureBackup() => (ShameAndDesireCompatibilityEntry)MemberwiseClone();
+
+        public void RollbackCapture(ShameAndDesireCompatibilityEntry previous, bool failed = true)
         {
-            var source = (ShameAndDesireCompatibilityEntry)other;
-            guestPawnId = pendingPawnId = -1;
-            guestProfile = null;
-            memories = source.memories is ICloneable stored ? (IExposable)stored.Clone() : source.memories;
+            CopyProfile(previous);
+            memories = previous.memories;
+            guestPawnId = previous.guestPawnId;
+            guestProfile = previous.guestProfile;
+            pendingPawnId = previous.pendingPawnId;
+            recoverAfterRemoval = previous.recoverAfterRemoval;
+            restoreFailed = previous.restoreFailed;
+            CaptureFailed = failed || previous.CaptureFailed;
+        }
+
+        public void PreservePendingQuirks(ShameAndDesireCompatibilityEntry source)
+        {
+            if (source.quirksPending)
+            {
+                quirks = source.quirks;
+                quirksPending = true;
+            }
+        }
+
+        private void CopyProfile(ShameAndDesireCompatibilityEntry source)
+        {
             inactiveMemoriesXml = source.inactiveMemoriesXml;
-            recoverAfterRemoval = false;
+            duplicatedWhileInactive = source.duplicatedWhileInactive;
             duplicate = source.duplicate;
             tracks = source.tracks;
             ladders = source.ladders;
@@ -217,7 +239,32 @@ namespace PawnSnapshot
             wishes = source.wishes;
             quirks = source.quirks;
             quirksPending = source.quirksPending;
-            restoreFailed = CaptureFailed = false;
+        }
+
+        public void MarkDormantCopy()
+        {
+            duplicate = true;
+            duplicatedWhileInactive = inactiveMemoriesXml != null;
+        }
+
+        public void AwaitInstallation(Pawn pawn)
+        {
+            if (!HasProfile)
+                return;
+            pendingPawnId = pawn.thingIDNumber;
+            guestPawnId = -1;
+            guestProfile = null;
+            restoreFailed = false;
+        }
+
+        public override void CopyFrom(ModCompatibilityEntry other)
+        {
+            var source = (ShameAndDesireCompatibilityEntry)other;
+            memories = source.memories is ICloneable stored ? (IExposable)stored.Clone() : source.memories;
+            CopyProfile(source);
+            guestPawnId = pendingPawnId = -1;
+            guestProfile = null;
+            recoverAfterRemoval = restoreFailed = CaptureFailed = false;
         }
 
         public override void ExposeData()
@@ -245,6 +292,14 @@ namespace PawnSnapshot
             else if (Scribe.mode == LoadSaveMode.Saving && inactiveMemoriesXml != null)
                 InactiveMemories.Write(inactiveMemoriesXml);
             Scribe_Values.Look(ref duplicate, "duplicate");
+            Scribe_Values.Look(ref duplicatedWhileInactive, "duplicatedWhileInactive");
+            if (Scribe.mode == LoadSaveMode.LoadingVars)
+            {
+                if (isActive ? duplicate && duplicatedWhileInactive : HasProfile || duplicate || inactiveMemoriesXml != null)
+                    DormantLoaded?.Invoke(this);
+                if (isActive)
+                    duplicatedWhileInactive = false;
+            }
             if (Scribe.mode == LoadSaveMode.Saving && !isActive)
                 recoverAfterRemoval = !duplicate && HasProfile && inactiveMemoriesXml != null;
             Scribe_Values.Look(ref recoverAfterRemoval, "recoverAfterRemoval");

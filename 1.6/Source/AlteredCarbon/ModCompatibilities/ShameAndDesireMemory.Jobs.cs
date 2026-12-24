@@ -18,7 +18,9 @@ namespace AlteredCarbon
             if (job.def == JobDefOf.Lovin)
                 return true;
             var driver = job.def.driverClass;
-            if (driver?.Namespace == "ShameAndDesire")
+            if (driver?.Namespace == "ShameAndDesire"
+                || driver?.FullName is "ShameAndDesire.Exposure.JobDriver_Watch" or "ShameAndDesire.Exposure.JobDriver_ShowOff"
+                    or "ShameAndDesire.HotelsBridge.JobDriver_SDWatchPrivateShow" or "ShameAndDesire.HotelsBridge.JobDriver_SDGivePrivateShow")
                 return true;
             for (; driver != null; driver = driver.BaseType)
                 if (driver.FullName == "rjw.JobDriver_Sex")
@@ -52,8 +54,11 @@ namespace AlteredCarbon
                         if (other != pawn)
                             Stop(other, pawn);
 
+                CancelThemeActions(pawn.thingIDNumber);
+                ForgetWitnesses(pawn.thingIDNumber);
                 var waiting = Get<List<(Pawn, Pawn, InteractionDef, int, bool)>>(SD("CloseActs"), "waiting");
                 waiting.RemoveAll(pair => pair.Item1 == pawn || pair.Item2 == pawn);
+                CancelCourtEvents(pawn);
                 CancelInvitations(pawn);
                 CancelRemarks(pawn);
                 var groupSex = SD("GroupSex");

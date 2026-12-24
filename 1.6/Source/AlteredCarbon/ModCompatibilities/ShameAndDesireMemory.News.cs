@@ -122,7 +122,7 @@ namespace AlteredCarbon
         {
             int count = KeyPeople(key);
             if (count == 0)
-                return false;
+                return key.IndexOf(id.ToString(), StringComparison.Ordinal) >= 0 && ThemeTimer.Parse(key)?.Includes(id) == true;
             var parts = key.Split('.');
             return parts[parts.Length - 1] == id.ToString() || count == 2 && parts[parts.Length - 2] == id.ToString();
         }
@@ -226,7 +226,8 @@ namespace AlteredCarbon
             }
             if (Cooldowns is { } current)
                 foreach (var pair in timers)
-                    current[pair.Key] = pair.Value;
+                    if (!current.TryGetValue(pair.Key, out int expiry) || pair.Value > expiry)
+                        current[pair.Key] = pair.Value;
 
             void IncludeLive(int id)
             {
@@ -241,7 +242,7 @@ namespace AlteredCarbon
                 if (values == null)
                     return;
                 foreach (var pair in values)
-                    if (pair.Value > Now && RemapCooldown(pair.Key, t.Id) is string key
+                    if (pair.Value > Now && RemapCooldown(pair.Key, t.Id, t) is string key
                         && (!timers.TryGetValue(key, out int expiry) || pair.Value > expiry))
                         timers[key] = pair.Value;
             }
@@ -259,11 +260,13 @@ namespace AlteredCarbon
         private static readonly System.Reflection.MethodInfo StoryTold = SD("EncounterStory")?.GetMethod("IsTold");
         private static bool IsTold(object story) => StoryTold?.Invoke(null, new[] { story }) is true;
 
-        private static string RemapCooldown(string key, Func<int, int> map)
+        private static string RemapCooldown(string key, Func<int, int> map, Transfer transfer = null)
         {
+            int count = KeyPeople(key);
+            if (count == 0)
+                return ThemeTimer.Parse(key)?.Remap(map, transfer);
             var parts = key.Split('.');
             int last = parts.Length - 1;
-            int count = KeyPeople(key);
             for (int i = parts.Length - count; i <= last; i++)
                 if (int.TryParse(parts[i], out var id))
                     parts[i] = map(id).ToString();

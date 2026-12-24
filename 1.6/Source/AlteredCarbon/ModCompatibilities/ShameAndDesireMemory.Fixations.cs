@@ -21,7 +21,10 @@ namespace AlteredCarbon
             Set(data, "pending", ValidDefinition(data, next) ? next : null);
             var fixation = active?.Restore(t.Resolve);
             if (fixation != null && !ValidFixation(data, fixation, active.HadTarget))
+            {
+                ClearWatch(fixation, t.pawn);
                 fixation = null;
+            }
             if (fixation?.GetType().Name == "Fixation_Step")
                 RemapIds(Get<List<int>>(fixation, "countedWith"), t.Id, t.destination);
             Set(data, "active", fixation);
@@ -35,6 +38,12 @@ namespace AlteredCarbon
                 return false;
             var pawn = Get<Pawn>(data, "pawn");
             if (!Allowed(pawn))
+                return false;
+            if (def.defName is "SD_Duty_Win" or "SD_Fix_VisitMember" && RecognizedHead() != pawn)
+                return false;
+            if (def.defName is "SD_Fix_SeeLover" or "SD_Fix_SeeAnyone"
+                && (!ExposureOn || (bool)SD("Detection.InfoHelper").GetMethod("IsBlind").Invoke(null, new object[] { pawn })
+                    || def.defName == "SD_Fix_SeeLover" && !LovePartnerRelationUtility.HasAnyLovePartner(pawn, false)))
                 return false;
             var system = SD("FixationSystem");
             var kind = Get<object>(def, "kind");
@@ -93,6 +102,10 @@ namespace AlteredCarbon
                 || target != null && (lover || withLover) && !LovePartnerRelationUtility.LovePartnerRelationExists(pawn, target)
                 || (bool)AccessTools.Method(SD("FixationSystem"), "HeadGone").Invoke(null, new[] { fixation }))
                 return false;
+            if (fixation.GetType().Name is "Fixation_HeadDuty" or "Fixation_HeadWin")
+                return ValidDuty(fixation, pawn, target);
+            if (Watching(fixation))
+                return ValidWatch(fixation, pawn, target);
             if (fixation.GetType().Name != "Fixation_Step")
                 return true;
 
