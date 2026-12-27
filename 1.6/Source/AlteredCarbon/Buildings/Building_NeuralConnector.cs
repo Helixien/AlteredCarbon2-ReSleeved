@@ -189,23 +189,54 @@ namespace AlteredCarbon
             return 0;
         }
 
-        public bool IsRequiredForBills(Pawn pawn)
+        public bool IsRequiredForBills(Pawn pawn, bool includeSuspended = true)
         {
             var neuralEditor = ConnectedEditor;
             if (neuralEditor != null)
             {
-                return neuralEditor.billStack.Bills.Any(x => x is Bill_OperateOnStack operateOnStack && operateOnStack.targetThing == pawn);
+                return neuralEditor.billStack.Bills.Any(x => x is Bill_OperateOnStack operateOnStack && operateOnStack.targetThing == pawn
+                    && (includeSuspended || x.suspended is false));
             }
             return false;
         }
 
-        public override AcceptanceReport CanAcceptPawn(Pawn selPawn)
+        // Not used for one of its own modes, so the neural editor can reserve it for pawns that its bills are waiting for.
+        public bool IsFreeForBills => connectorMode == NeuralConnectorMode.NotSet && Occupant is null;
+
+        public bool CanBeReservedFor(Pawn pawn)
+        {
+            return pawn.MapHeld == Map && CanAcceptPawn(pawn) && Map.reachability.CanReach(pawn.PositionHeld, this,
+                PathEndMode.InteractionCell, TraverseParms.For(TraverseMode.PassDoors));
+        }
+
+        public static bool MustBeCarried(Pawn pawn)
+        {
+            return pawn.IsPrisonerOfColony || pawn.Downed || pawn.health.capacities.CapableOf(PawnCapacityDefOf.Moving) is false;
+        }
+
+        public override void SelectPawn(Pawn pawn)
+        {
+            // The pawn could've been sent here while another connector was reserved for them.
+            var connectors = ConnectedMatrix?.LinkedBuildings.OfType<Building_NeuralConnector>() ?? [];
+            foreach (var connector in connectors)
+            {
+                if (connector.selectedPawn == pawn)
+                {
+                    connector.selectedPawn = null;
+                }
+            }
+            base.SelectPawn(pawn);
+        }
+
+        public override AcceptanceReport CanAcceptPawn(Pawn selPawn) => CanAcceptPawn(selPawn, ignoreBillReservation: false);
+
+        private AcceptanceReport CanAcceptPawn(Pawn selPawn, bool ignoreBillReservation)
         {
             if (!selPawn.IsColonist && !selPawn.IsSlaveOfColony && !selPawn.IsPrisonerOfColony)
             {
                 return false;
             }
-            if (selectedPawn != null && selectedPawn != selPawn)
+            if (selectedPawn != null && selectedPawn != selPawn && (ignoreBillReservation && IsFreeForBills) is false)
             {
                 return false;
             }
@@ -218,7 +249,8 @@ namespace AlteredCarbon
             {
                 return "SubcoreScannerPawnHasSickness".Translate(scannerHediff.label);
             }
-            if (IsRequiredForBills(selPawn))
+            // The other modes could be started before the pawn gets here, and some of them kill the pawn.
+            if (connectorMode == NeuralConnectorMode.NotSet && IsRequiredForBills(selPawn, includeSuspended: false))
             {
                 return true;
             }
@@ -295,6 +327,8 @@ namespace AlteredCarbon
         {
             if ((bool)CanAcceptPawn(pawn))
             {
+                // Can be cleared while the pawn is on the way here.
+                selectedPawn = pawn;
                 bool num = pawn.DeSpawnOrDeselect();
                 if (pawn.holdingOwner != null)
                 {
@@ -313,6 +347,11 @@ namespace AlteredCarbon
                     fabricationTicksLeft = FabricationTicks;
                 }
                 lastBillWorkTicks = Find.TickManager.TicksGame - 1;
+                if (IsRequiredForBills(pawn))
+                {
+                    // A waiting edit would otherwise undo everything that happened since it was ordered.
+                    pawn.GetNeuralData(refresh: true)?.RefreshEditedData();
+                }
             }
         }
 
@@ -408,7 +447,8 @@ namespace AlteredCarbon
                 yield return new FloatMenuOption("CannotEnterBuilding".Translate(this) + ": " + "NoPath".Translate().CapitalizeFirst(), null);
                 yield break;
             }
-            AcceptanceReport acceptanceReport = CanAcceptPawn(selPawn);
+            // A pawn sent by the player takes over the reservation, and the other pawn gets a connector later.
+            AcceptanceReport acceptanceReport = CanAcceptPawn(selPawn, ignoreBillReservation: true);
             if (acceptanceReport.Accepted)
             {
                 yield return FloatMenuUtility.DecoratePrioritizedTask(new FloatMenuOption("EnterBuilding".Translate(this), delegate
@@ -426,6 +466,41 @@ namespace AlteredCarbon
             else if (!acceptanceReport.Reason.NullOrEmpty())
             {
                 yield return new FloatMenuOption("CannotEnterBuilding".Translate(this) + ": " + acceptanceReport.Reason.CapitalizeFirst(), null);
+            }
+            foreach (var option in GetCarryOptions(selPawn))
+            {
+                yield return option;
+            }
+        }
+
+        // Like sending a pawn here, carrying one takes over the reservation.
+        private IEnumerable<FloatMenuOption> GetCarryOptions(Pawn carrier)
+        {
+            if (IsFreeForBills is false || ConnectedEditor is not { } editor || carrier.WorkTypeIsDisabled(WorkTypeDefOf.Hauling)
+                || carrier.health.capacities.CapableOf(PawnCapacityDefOf.Manipulation) is false)
+            {
+                yield break;
+            }
+            foreach (var patient in editor.GetWaitingPatients())
+            {
+                // The work giver already has an option for the selected pawn, but not while drafted.
+                if (patient == selectedPawn && carrier.Drafted is false)
+                {
+                    continue;
+                }
+                if (patient.Spawned && MustBeCarried(patient) && CanAcceptPawn(patient, ignoreBillReservation: true)
+                    && carrier.CanReserveAndReach(patient, PathEndMode.OnCell, Danger.Deadly, ignoreOtherReservations: true))
+                {
+                    // The same label as the work giver's option.
+                    var label = "PrioritizeGeneric".Translate("AC.CarryingPawnTo".Translate(patient.Named("PAWN")), Label).CapitalizeFirst();
+                    yield return FloatMenuUtility.DecoratePrioritizedTask(new FloatMenuOption(label, delegate
+                    {
+                        SelectPawn(patient);
+                        var job = JobMaker.MakeJob(JobDefOf.CarryToBuilding, this, patient);
+                        job.count = 1;
+                        carrier.jobs.TryTakeOrderedJob(job, JobTag.Misc);
+                    }), carrier, this);
+                }
             }
         }
 
@@ -474,6 +549,11 @@ namespace AlteredCarbon
                     AC_DefOf.AC_ConnectorGlow_North
                 }
             };
+            }
+            // Checked before the state, which is inactive without power. The pawn would otherwise stay inside until it's back.
+            if (connectorMode == NeuralConnectorMode.NotSet && Occupant is { } patient && IsRequiredForBills(patient) is false)
+            {
+                EjectContents();
             }
             SubcoreScannerState state = State;
             if (PowerOn is false)
@@ -533,10 +613,6 @@ namespace AlteredCarbon
                             this.def.building.subcoreScannerComplete.PlayOneShot(this);
                         }
                     }
-                }
-                else if (connectorMode == NeuralConnectorMode.NotSet && IsRequiredForBills(Occupant) is false)
-                {
-                    EjectContents();
                 }
                 if (lastBillWorkTicks >= Find.TickManager.TicksGame)
                 {
@@ -625,6 +701,19 @@ namespace AlteredCarbon
             }
         }
 
+        private void StartMode(NeuralConnectorMode mode)
+        {
+            // A pawn can enter for a bill while the menu is open.
+            if (Occupant != null)
+            {
+                return;
+            }
+            initScanner = true;
+            connectorMode = mode;
+            // Selected for a bill, not for this mode.
+            selectedPawn = null;
+        }
+
         public override IEnumerable<Gizmo> GetGizmos()
         {
             foreach (Gizmo gizmo in base.GetGizmos())
@@ -645,23 +734,20 @@ namespace AlteredCarbon
                     var floatList = new List<FloatMenuOption>();
                     floatList.Add(new FloatMenuOption("AC.RegisterStack".Translate(), delegate
                     {
-                        initScanner = true;
-                        connectorMode = NeuralConnectorMode.RegisterStack;
+                        StartMode(NeuralConnectorMode.RegisterStack);
                     }, iconTex: AC_DefOf.AC_ActiveNeuralStack.uiIcon, Color.white));
                     if (AC_DefOf.AC_SkilltrainerProduction.IsFinished)
                     {
                         floatList.Add(new FloatMenuOption("AC.CreateSkilltrainer".Translate(), delegate
                         {
-                            initScanner = true;
-                            connectorMode = NeuralConnectorMode.CreateSkilltrainer;
+                            StartMode(NeuralConnectorMode.CreateSkilltrainer);
                         }, iconTex: Skilltrainer, Color.white));
                     }
                     if (AC_DefOf.AC_PsytrainerProduction.IsFinished)
                     {
                         floatList.Add(new FloatMenuOption("AC.CreatePsytrainer".Translate(), delegate
                         {
-                            initScanner = true;
-                            connectorMode = NeuralConnectorMode.CreatePsytrainer;
+                            StartMode(NeuralConnectorMode.CreatePsytrainer);
                         }, iconTex: Skilltrainer, Color.white));
                     }
                     Find.WindowStack.Add(new FloatMenu(floatList));
@@ -672,6 +758,11 @@ namespace AlteredCarbon
                     lockedProjects = new List<ResearchProjectDef> { AC_DefOf.AC_NeuralDigitalization },
                     building = this
                 });
+                // The mode would otherwise be used on the pawn that's inside for a bill.
+                if (Occupant != null)
+                {
+                    command_Action.Disable("SubcoreScannerOccupied".Translate());
+                }
                 yield return command_Action;
             }
             else if (SelectedPawn == null)

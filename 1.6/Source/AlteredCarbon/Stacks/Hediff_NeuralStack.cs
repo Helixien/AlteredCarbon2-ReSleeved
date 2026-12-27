@@ -320,6 +320,10 @@ namespace AlteredCarbon
                 var healthRatio = partHealth / part.def.GetMaxHealth(pawn);
                 var stackDef = SourceStack;
                 var neuralStack = ThingMaker.MakeThing(stackDef) as NeuralStack;
+                if (skipAbility != null)
+                {
+                    neuralStack.SkipCooldown = skipAbility.cooldown;
+                }
                 if (savedStyle != null)
                 {
                     var activeStyle = DefDatabase<ThingStyleDef>.GetNamedSilentFail(savedStyle.defName.Replace("Empty", "Active"));

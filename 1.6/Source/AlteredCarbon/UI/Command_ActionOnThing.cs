@@ -30,6 +30,9 @@ namespace AlteredCarbon
 
         public abstract HashSet<Thing> Things { get; }
 
+        // The thing the action is used on when the given thing is clicked.
+        protected virtual Thing GetTarget(Thing clicked) => clicked;
+
         public virtual IEnumerable<FloatMenuOption> FloatMenuOptions
         {
             get
@@ -53,10 +56,10 @@ namespace AlteredCarbon
                 canTargetPawns = true,
                 canTargetItems = true,
                 mapObjectTargetsMustBeAutoAttackable = false,
-                validator = (TargetInfo x) => Things.Contains(x.Thing),
+                validator = (TargetInfo x) => Things.Contains(GetTarget(x.Thing)),
             }, delegate (LocalTargetInfo x)
             {
-                info.action(x);
+                info.action(GetTarget(x.Thing));
                 if (Event.current.shift)
                 {
                     BeginTargeting();

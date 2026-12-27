@@ -700,14 +700,12 @@ namespace AlteredCarbon
             {
                 var origData = thingWithStack.GetNeuralData();
                 origData.editTime = GetEditTime();
-                if (AC_Utils.editStacksSettings.enableStackDegradation)
-                {
-                    origData.stackDegradationToAdd = GetDegradation();
-                }
+                // Assigned every time, so the value from a cancelled edit isn't used.
+                origData.stackDegradationToAdd = AC_Utils.editStacksSettings.enableStackDegradation ? GetDegradation() : 0f;
                 origData.neuralDataRewritten = neuralData;
+                origData.stackEdits = new StackEdits(neuralDataCopy, neuralData);
                 var recipe = thingWithStack is Pawn ? AC_DefOf.AC_EditActiveNeuralStackPawn : AC_DefOf.AC_EditActiveNeuralStack;
-                neuralEditor.billStack.AddBill(new Bill_EditStack(thingWithStack, recipe, null));
-                neuralEditor.PostInstall(thingWithStack);
+                neuralEditor.AddStackBill(new Bill_EditStack(thingWithStack, recipe, null));
                 this.Close();
             }
         }

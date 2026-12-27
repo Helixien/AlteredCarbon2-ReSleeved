@@ -54,6 +54,7 @@ namespace AlteredCarbon
         {
             base.TickRare();
             UpdatePowerOutput();
+            ReserveConnectors();
         }
 
         private void UpdatePowerOutput()
@@ -239,7 +240,7 @@ namespace AlteredCarbon
         {
             HandleStackBill(x, "AC.WipingFriendlyStackWarning", () =>
             {
-                billStack.AddBill(new Bill_OperateOnStack(x.Thing, AC_DefOf.AC_WipeActiveNeuralStack, null));
+                AddStackBill(new Bill_OperateOnStack(x.Thing, AC_DefOf.AC_WipeActiveNeuralStack, null));
             });
         }
 
@@ -247,26 +248,75 @@ namespace AlteredCarbon
         {
             HandleStackBill(x, "AC.DuplicatingFriendlyStackWarning", () =>
             {
-                billStack.AddBill(new Bill_OperateOnStack(x.Thing, x.Thing is Pawn
+                AddStackBill(new Bill_OperateOnStack(x.Thing, x.Thing is Pawn
                     ? AC_DefOf.AC_DuplicateNeuralStackPawn : AC_DefOf.AC_DuplicateNeuralStack, null));
-                PostInstall(x);
             });
         }
 
-        public void PostInstall(LocalTargetInfo x)
+        public void AddStackBill(Bill_OperateOnStack bill)
         {
-            if (x.Thing is Pawn pawn && ConnectedMatrix != null)
+            billStack.AddBill(bill);
+            ReserveConnectors();
+            var thing = bill.targetThing;
+            if (thing.IsNeedlecasting())
             {
-                var connectors = ConnectedMatrix.LinkedBuildings.OfType<Building_NeuralConnector>();
-                foreach (var connector in connectors)
+                Messages.Message("AC.BillWaitsForNeedlecastEnd".Translate(thing.GetNeuralData().PawnNameColored),
+                    thing, MessageTypeDefOf.CautionInput, historical: false);
+            }
+        }
+
+        // The pawns that the bills are waiting for and who can currently come to a neural connector, or be carried there.
+        public List<Pawn> GetWaitingPatients()
+        {
+            return billStack.Bills.OfType<Bill_OperateOnStack>().Where(static x => x.suspended is false)
+                .Select(static x => x.targetThing).OfType<Pawn>().Distinct().Where(CanComeToConnector).ToList();
+        }
+
+        // Reserves the free neural connectors for the pawns that the bills are waiting for, in the order of the bills.
+        private void ReserveConnectors()
+        {
+            var connectors = ConnectedMatrix?.LinkedBuildings.OfType<Building_NeuralConnector>()
+                .Where(static x => x.IsFreeForBills).ToList();
+            if (connectors.NullOrEmpty())
+            {
+                return;
+            }
+            var patients = GetWaitingPatients();
+            foreach (var connector in connectors)
+            {
+                var reservedFor = connector.SelectedPawn;
+                if (reservedFor != null && (connector.CanBeReservedFor(reservedFor) is false || patients.Remove(reservedFor) is false))
                 {
-                    if (connector.SelectedPawn is null && connector.CanAcceptPawn(pawn))
-                    {
-                        connector.SelectPawn(pawn);
-                        break;
-                    }
+                    connector.SelectedPawn = null;
                 }
             }
+            foreach (var connector in connectors.Where(static x => x.SelectedPawn is null))
+            {
+                var patient = patients.FirstOrDefault(connector.CanBeReservedFor);
+                connector.SelectedPawn = patient;
+                patients.Remove(patient);
+            }
+        }
+
+        // Pawns who wouldn't come on their own, and aren't carried, would block the connector for the others.
+        private static bool CanComeToConnector(Pawn pawn)
+        {
+            if (pawn.ParentHolder is Pawn_CarryTracker)
+            {
+                return true;
+            }
+            // Pawns inside buildings, such as cryptosleep caskets and neural connectors, aren't spawned.
+            if (pawn.Spawned is false || pawn.IsNeedlecasting())
+            {
+                return false;
+            }
+            // Pawns sent by the player can be drafted or not assigned to the work.
+            if (Building_NeuralConnector.MustBeCarried(pawn) || pawn.CurJobDef == JobDefOf.EnterBuilding)
+            {
+                return true;
+            }
+            return pawn.Drafted is false && pawn.workSettings is { EverWork: true } settings
+                && settings.WorkIsActive(AC_DefOf.AC_EnterNeuralConnector.workType);
         }
 
         private void InstallEditBill(LocalTargetInfo x)

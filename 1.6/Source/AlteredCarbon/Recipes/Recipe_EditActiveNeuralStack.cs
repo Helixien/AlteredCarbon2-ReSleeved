@@ -39,26 +39,20 @@ namespace AlteredCarbon
             }
             else if (thing is Pawn pawn && pawn.HasNeuralStack(out var hediff))
             {
+                var stackDegradation = rewrittenData.stackDegradation;
                 rewrittenData.OverwritePawn(pawn);
                 hediff.NeuralData = rewrittenData;
+                // Setting the data copies it from the pawn again, including the degradation from before the edit.
+                rewrittenData.stackDegradation = stackDegradation;
                 Recipe_InstallActiveNeuralStack.ApplyStackDegradation(pawn, hediff);
             }
         }
 
+        // 5% less degradation for each level above 12, the lowest the recipe allows. Capped at the value for level 20
+        // in case mods (Endless Growth) raise the maximum skill level.
         private float GetDegradationOffset(int intellectualSkill)
         {
-            switch (intellectualSkill)
-            {
-                case 13: return 0.05f;
-                case 14: return 0.10f;
-                case 15: return 0.15f;
-                case 16: return 0.20f;
-                case 17: return 0.25f;
-                case 18: return 0.30f;
-                case 19: return 0.35f;
-                case 20: return 0.40f;
-                default: return intellectualSkill >= 12 ? 0f : 0f;
-            }
+            return Mathf.Clamp((intellectualSkill - 12) * 0.05f, 0f, 0.4f);
         }
     }
 }

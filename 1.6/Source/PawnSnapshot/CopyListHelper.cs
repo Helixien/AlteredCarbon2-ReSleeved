@@ -86,6 +86,51 @@ namespace PawnSnapshot
             return copy;
         }
 
+        // Entries are copied too, since changing a pawn's setting changes its entry in place.
+        public static Dictionary<InventoryStockGroupDef, InventoryStockEntry> CopyStockEntries(this Dictionary<InventoryStockGroupDef, InventoryStockEntry> dict)
+        {
+            return dict?.ToDictionary(static x => x.Key, static x => new InventoryStockEntry { thingDef = x.Value.thingDef, count = x.Value.count });
+        }
+
+        // The relations are copied, while the relationship records they refer to are shared, as on pawns.
+        public static List<VirtualPawnRelation> CopyVirtualRelations(this List<VirtualPawnRelation> list)
+        {
+            return list?.Where(static x => x?.record != null).Select(static x => new VirtualPawnRelation(x.def, x.record, x.startTicks)).ToList();
+        }
+
+        // Entries are copied too, since a baby's exposure is increased in place.
+        public static List<Pawn_IdeoTracker.IdeoExposureWeight> CopyIdeoExposure(this List<Pawn_IdeoTracker.IdeoExposureWeight> list)
+        {
+            return list?.Where(static x => x?.ideo != null).Select(static x => new Pawn_IdeoTracker.IdeoExposureWeight(x.ideo, x.exposure)).ToList();
+        }
+
+        public static JoyToleranceSet CopyTolerances(this JoyToleranceSet set)
+        {
+            if (set is null) return null;
+
+            return new JoyToleranceSet
+            {
+                tolerances = set.tolerances.CopyDefMap(),
+                bored = set.bored.CopyDefMap()
+            };
+        }
+
+        // Copied without its pawn and genes, which belong to the body.
+        public static Trait CopyTrait(this Trait trait)
+        {
+            return new Trait(trait.def, trait.degree, trait.scenForced) { suppressedByTrait = trait.suppressedByTrait };
+        }
+
+        // Copied without its pawn, which is set once it's given to one.
+        public static Inspiration CopyInspiration(this Inspiration inspiration)
+        {
+            if (inspiration?.def is null) return null;
+
+            var copy = inspiration.Clone();
+            copy.pawn = null;
+            return copy;
+        }
+
         public static void CopyFrom(this OutfitForcedHandler dest, OutfitForcedHandler src)
         {
             dest.ForcedApparel.Clear();

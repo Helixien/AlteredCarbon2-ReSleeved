@@ -873,34 +873,23 @@ namespace AlteredCarbon
         {
             var entropy = pawn.psychicEntropy?.currentEntropy ?? 0;
             var psyfocus = pawn.psychicEntropy?.currentPsyfocus ?? 0;
-            var oldAbilities = pawn.abilities?.abilities.Select(x => x.def).ToList();
+            var oldAbilities = pawn.abilities?.abilities;
             pawn.ResetInitialComponents();
             pawn.DisableCreepJoiner();
-            if (keepNaturalAbilities)
+            if (oldAbilities != null)
             {
-                if (oldAbilities != null)
+                foreach (var ability in oldAbilities)
                 {
-                    foreach (var ability in oldAbilities)
+                    // The ability itself is kept rather than gained again, which would reset its cooldown and charges.
+                    if ((keepNaturalAbilities && PawnData.IsNaturalAbility(pawn, ability.def))
+                        || (keepPsycastAbilities && NeuralData.IsPsycastAbility(ability.def)))
                     {
-                        if (NeuralData.IsNaturalAbility(pawn, ability))
-                        {
-                            pawn.abilities.GainAbility(ability);
-                        }
+                        pawn.abilities.abilities.Add(ability);
                     }
                 }
             }
             if (keepPsycastAbilities)
             {
-                if (oldAbilities != null)
-                {
-                    foreach (var ability in oldAbilities)
-                    {
-                        if (NeuralData.IsPsycastAbility(ability))
-                        {
-                            pawn.abilities.GainAbility(ability);
-                        }
-                    }
-                }
                 if (ModsConfig.RoyaltyActive)
                 {
                     pawn.psychicEntropy.currentEntropy = Mathf.Max(0, entropy);
@@ -920,6 +909,8 @@ namespace AlteredCarbon
             pawn.story.Childhood = AC_DefOf.AC_VatGrownChild;
             pawn.story.Adulthood = AC_DefOf.AC_VatGrownAdult;
             pawn.story.favoriteColor = null;
+            PawnData.RegainGeneTraits(pawn);
+            PawnData.RemoveMindHediffs(pawn);
             AlteredCarbonManager.Instance.emptySleeves.Add(pawn);
             if (ModCompatibility.RimJobWorldIsActive)
             {
@@ -1169,13 +1160,23 @@ namespace AlteredCarbon
             }
             else if (thingWithStack is Pawn pawn && pawn.HasNeuralStack(out var hediff))
             {
-                if (refresh)
+                // During a needlecast, the data is already kept up to date from the body the mind is in.
+                if (refresh && hediff.Needlecasting is false)
                 {
                     hediff.NeuralData.CopyFromPawn(pawn, hediff.SourceStack);
                 }
                 return hediff.NeuralData;
             }
             return null;
+        }
+
+        public static bool IsNeedlecasting(this Thing thingWithStack)
+        {
+            if (thingWithStack is NeuralStack stack)
+            {
+                return stack.Needlecasting;
+            }
+            return thingWithStack is Pawn pawn && pawn.HasNeuralStack(out var hediff) && hediff.Needlecasting;
         }
 
         public static ThingDef GetStackSource(this Thing thingWithStack)

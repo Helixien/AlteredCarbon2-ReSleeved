@@ -6,6 +6,12 @@ namespace PawnSnapshot
     {
         private int sexuality = -1;
         private float romanceFactor = -1;
+        // These belong to the body. The psychic factor replaces the psychic sensitivity trait, and the weight depends on
+        // the body type. The defaults are the values Individuality uses for ones that aren't set yet.
+        private const int UnsetBodyWeight = -29;
+        private const float UnsetPsychicFactor = -2f;
+        private int bodyWeight = UnsetBodyWeight;
+        private float psychicFactor = UnsetPsychicFactor;
         public IndividualityCompatibilityEntry() { }
 
         public IndividualityCompatibilityEntry(string modIdentifier) : base(modIdentifier) { }
@@ -24,6 +30,28 @@ namespace PawnSnapshot
                 SetSyrTraitsSexuality(pawn, sexuality);
             if (romanceFactor >= 0f)
                 SetSyrTraitsRomanceFactor(pawn, romanceFactor);
+        }
+
+        public override void FetchBodyData(Pawn pawn)
+        {
+            var comp = pawn.TryGetComp<SyrTraits.CompIndividuality>();
+            if (comp != null)
+            {
+                bodyWeight = comp.BodyWeight;
+                psychicFactor = comp.PsychicFactor;
+            }
+        }
+
+        public override void SetBodyData(Pawn pawn)
+        {
+            var comp = pawn.TryGetComp<SyrTraits.CompIndividuality>();
+            if (comp != null)
+            {
+                if (bodyWeight != UnsetBodyWeight)
+                    comp.BodyWeight = bodyWeight;
+                if (psychicFactor != UnsetPsychicFactor)
+                    comp.PsychicFactor = psychicFactor;
+            }
         }
 
         private int GetSyrTraitsSexuality(Pawn pawn)
@@ -60,6 +88,8 @@ namespace PawnSnapshot
             base.ExposeData();
             Scribe_Values.Look(ref sexuality, "sexuality", -1);
             Scribe_Values.Look(ref romanceFactor, "romanceFactor", -1f);
+            Scribe_Values.Look(ref bodyWeight, "bodyWeight", UnsetBodyWeight);
+            Scribe_Values.Look(ref psychicFactor, "psychicFactor", UnsetPsychicFactor);
         }
 
         public override void CopyFrom(ModCompatibilityEntry other)
@@ -67,6 +97,8 @@ namespace PawnSnapshot
             var otherData = (other as IndividualityCompatibilityEntry);
             sexuality = otherData.sexuality;
             romanceFactor = otherData.romanceFactor;
+            bodyWeight = otherData.bodyWeight;
+            psychicFactor = otherData.psychicFactor;
         }
     }
 }

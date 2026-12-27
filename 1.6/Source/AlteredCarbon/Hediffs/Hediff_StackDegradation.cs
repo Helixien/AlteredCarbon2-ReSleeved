@@ -14,6 +14,17 @@ namespace AlteredCarbon
             base.Tick();
             stackDegradation -= 0.01f / GenDate.TicksPerDay;
         }
+        // The stack only takes its value from this hediff, so it would otherwise keep the last one after recovering.
+        // Not done in NeuralData.CopyFromPawn, since a missing hediff doesn't always mean that the stack recovered:
+        // needlecast sleeves and dummy pawns never have it.
+        public override void PostRemoved()
+        {
+            base.PostRemoved();
+            if (pawn.HasNeuralStack(out var stack))
+            {
+                stack.NeuralData.stackDegradation = 0f;
+            }
+        }
         public override void ExposeData()
         {
             base.ExposeData();

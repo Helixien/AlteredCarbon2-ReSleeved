@@ -5,8 +5,8 @@ using Verse;
 
 namespace PawnSnapshot;
 
-// Only handles the body, since HAR stores nothing that belongs to a pawn's mind. HAR makes every humanlike race
-// one of its own, humans included, so this applies to all of them.
+// Everything except the alien meat timer belongs to the body. HAR makes every humanlike race one of its own, humans
+// included, so this applies to all of them.
 public class AlienRacesCompatibilityEntry : ModCompatibilityEntry
 {
     // The variants are indexes into the race's graphics, so they're meaningless for any other race.
@@ -23,11 +23,27 @@ public class AlienRacesCompatibilityEntry : ModCompatibilityEntry
     private Color? skinColorSecond;
     private Color? hairColorSecond;
 
+    // HAR's counterpart of the last time the pawn ate human meat. 0 is HAR's own default, for never.
+    private int lastAlienMeatIngestedTick;
+
     public AlienRacesCompatibilityEntry() { }
     public AlienRacesCompatibilityEntry(string modIdentifier) : base(modIdentifier) { }
 
-    public override void FetchData(Pawn pawn) { }
-    public override void SetData(Pawn pawn, PawnRestoreOptions options) { }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public override void FetchData(Pawn pawn)
+    {
+        var comp = pawn.TryGetComp<AlienRace.AlienPartGenerator.AlienComp>();
+        if (comp != null)
+            lastAlienMeatIngestedTick = comp.lastAlienMeatIngestedTick;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public override void SetData(Pawn pawn, PawnRestoreOptions options)
+    {
+        var comp = pawn.TryGetComp<AlienRace.AlienPartGenerator.AlienComp>();
+        if (comp != null)
+            comp.lastAlienMeatIngestedTick = lastAlienMeatIngestedTick;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public override void FetchBodyData(Pawn pawn)
@@ -100,6 +116,7 @@ public class AlienRacesCompatibilityEntry : ModCompatibilityEntry
         addonColors = otherData.addonColors.CopyList();
         skinColorSecond = otherData.skinColorSecond;
         hairColorSecond = otherData.hairColorSecond;
+        lastAlienMeatIngestedTick = otherData.lastAlienMeatIngestedTick;
     }
 
     public override void ExposeData()
@@ -114,6 +131,7 @@ public class AlienRacesCompatibilityEntry : ModCompatibilityEntry
         Scribe_Collections.Look(ref addonColors, "addonColors", LookMode.Deep);
         Scribe_Values.Look(ref skinColorSecond, "skinColorSecond");
         Scribe_Values.Look(ref hairColorSecond, "hairColorSecond");
+        Scribe_Values.Look(ref lastAlienMeatIngestedTick, "lastAlienMeatIngestedTick");
     }
 
     private class AddonColors : IExposable

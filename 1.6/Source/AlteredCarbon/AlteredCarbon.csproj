@@ -72,7 +72,7 @@
     <Reference Include="System.Net.Http" />
     <Reference Include="VEF">
       <HintPath>..\..\..\..\VanillaExpandedFramework\1.6\Assemblies\VEF.dll</HintPath>
-      <HintPath>..\..\..\..\..\..\..\workshop\content\294100\2023507013\1.6\Assemblies\VEF.dll</HintPath>
+      <HintPath Condition="!Exists('..\..\..\..\VanillaExpandedFramework\1.6\Assemblies\VEF.dll')">..\..\..\..\..\..\..\workshop\content\294100\2023507013\1.6\Assemblies\VEF.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="Vehicles">
@@ -81,7 +81,7 @@
     </Reference>
     <Reference Include="VREAndroids">
       <HintPath>..\..\..\..\VanillaRacesExpanded-Android\1.6\Assemblies\VREAndroids.dll</HintPath>
-      <HintPath>..\..\..\..\..\..\..\workshop\content\294100\2975771801\1.6\Assemblies\VREAndroids.dll</HintPath>
+      <HintPath Condition="!Exists('..\..\..\..\VanillaRacesExpanded-Android\1.6\Assemblies\VREAndroids.dll')">..\..\..\..\..\..\..\workshop\content\294100\2975771801\1.6\Assemblies\VREAndroids.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="VSE">

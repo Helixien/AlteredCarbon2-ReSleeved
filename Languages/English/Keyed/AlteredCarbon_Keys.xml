@@ -252,7 +252,12 @@ If you edit the content from a non-colonist stack from another faction, their en
 	<AC.SuccessfullyDuplicatedStack>{PAWN_nameDef} successfully duplicated the neural stack.</AC.SuccessfullyDuplicatedStack>
 	<AC.CancelStackDuplication>Cancel stack duplication</AC.CancelStackDuplication>
 	<AC.CancelStackDuplicationDesc>Cancel duplication of the stored neural stack.</AC.CancelStackDuplicationDesc>
+	<!-- Only used by 1.5 -->
 	<AC.CannotModifyWhileNeedlecasting>Cannot {0} while needlecasting.</AC.CannotModifyWhileNeedlecasting>
+	<AC.BillWaitsForNeedlecastEnd>{0} is needlecasting. Work on this bill will only start once the needlecast ends.</AC.BillWaitsForNeedlecastEnd>
+	<AC.CarryingPawnTo>carrying {PAWN_labelShort} to</AC.CarryingPawnTo>
+	<AC.NotInNeuralConnector>Not in a neural connector</AC.NotInNeuralConnector>
+	<AC.NeuralConnectorHasNoPower>Neural connector has no power</AC.NeuralConnectorHasNoPower>
 	<AC.CancelUnbondingPersona>Cancel persona unbonding.</AC.CancelUnbondingPersona>
 	<AC.CancelUnbondingPersonaDesc>Cancel unbonding the persona weapon.</AC.CancelUnbondingPersonaDesc>
 	<!-- ================================ Mod Settings ====================== -->

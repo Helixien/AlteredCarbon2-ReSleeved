@@ -9,6 +9,10 @@ namespace PawnSnapshot
     public class RimJobWorldCompatibilityEntry : ModCompatibilityEntry
     {
         private RJWData rjwData;
+        // The FeelingBroken hediff. The severity is 0 if the pawn didn't have it, and null in snapshots taken before it was
+        // stored. The age is needed too, since it decides how fast the severity changes.
+        private float? brokenSeverity;
+        private int brokenAgeTicks;
 
         // A Hero must be unique per owner and listed in DesignatorsData.rjwHero. A restore that can't update
         // other pawns and that list, such as a dummy pawn or a needlecaster's body synced while the mind is in
@@ -27,6 +31,7 @@ namespace PawnSnapshot
         public override void FetchData(Pawn pawn)
         {
             rjwData = GetRjwData(pawn);
+            FetchFeelingBroken(pawn);
         }
 
         public override void SetData(Pawn pawn, PawnRestoreOptions options)
@@ -35,9 +40,37 @@ namespace PawnSnapshot
             {
                 SetRjwData(pawn, rjwData, options.ChangeGlobalState);
             }
+            if (brokenSeverity is { } severity)
+            {
+                SetFeelingBroken(pawn, severity);
+            }
         }
 
+        private void FetchFeelingBroken(Pawn pawn)
+        {
+            var hediff = pawn.health.hediffSet.GetFirstHediffOfDef(rjw.xxx.feelingBroken);
+            brokenSeverity = hediff?.Severity ?? 0f;
+            brokenAgeTicks = hediff?.ageTicks ?? 0;
+        }
 
+        private void SetFeelingBroken(Pawn pawn, float severity)
+        {
+            var hediff = pawn.health.hediffSet.GetFirstHediffOfDef(rjw.xxx.feelingBroken);
+            if (severity <= 0f)
+            {
+                if (hediff != null)
+                    pawn.health.RemoveHediff(hediff);
+                return;
+            }
+
+            // Changed in place if the body already has it, since adding another one would merge their severities.
+            var isNew = hediff == null;
+            hediff ??= HediffMaker.MakeHediff(rjw.xxx.feelingBroken, pawn);
+            hediff.ageTicks = brokenAgeTicks;
+            hediff.Severity = severity;
+            if (isNew)
+                pawn.health.AddHediff(hediff);
+        }
 
         private RJWData GetRjwData(Pawn pawn)
         {
@@ -185,11 +218,16 @@ namespace PawnSnapshot
         {
             base.ExposeData();
             Scribe_Deep.Look(ref rjwData, "rjwData");
+            Scribe_Values.Look(ref brokenSeverity, "brokenSeverity");
+            Scribe_Values.Look(ref brokenAgeTicks, "brokenAgeTicks");
         }
 
         public override void CopyFrom(ModCompatibilityEntry other)
         {
-            rjwData = (other as RimJobWorldCompatibilityEntry).rjwData?.Copy();
+            var otherEntry = (RimJobWorldCompatibilityEntry)other;
+            rjwData = otherEntry.rjwData?.Copy();
+            brokenSeverity = otherEntry.brokenSeverity;
+            brokenAgeTicks = otherEntry.brokenAgeTicks;
         }
     }
 }

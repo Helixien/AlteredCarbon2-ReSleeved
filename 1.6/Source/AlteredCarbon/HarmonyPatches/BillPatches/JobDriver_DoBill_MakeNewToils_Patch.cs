@@ -40,7 +40,7 @@ namespace AlteredCarbon
                     }
                     if (__instance.job.bill is Bill_OperateOnStack operateOnStack)
                     {
-                        if (operateOnStack.ShouldDoNow() is false)
+                        if (operateOnStack.ShouldDoNow() is false || operateOnStack.BlockedReasonKey != null)
                         {
                             return true;
                         }

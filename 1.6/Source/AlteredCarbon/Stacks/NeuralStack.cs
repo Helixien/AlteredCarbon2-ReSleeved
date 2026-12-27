@@ -129,7 +129,10 @@ namespace AlteredCarbon
                 casterPawn.mapIndexOrState = (sbyte)Find.Maps.IndexOf(Map);
                 PawnComponentsUtility.AddComponentsForSpawn(casterPawn);
                 PawnComponentsUtility.AddAndRemoveDynamicComponents(casterPawn);
+                // Read before the hediff is replaced, which would lose the cooldown.
+                var cooldown = SkipCooldown;
                 hediff = casterPawn.health.AddHediff(AC_DefOf.AC_ArchotechStack) as Hediff_NeuralStack;
+                SkipCooldown = cooldown;
             }
         }
 
@@ -175,6 +178,19 @@ namespace AlteredCarbon
 
         private Pawn casterPawn;
         private Hediff_NeuralStack hediff;
+
+        // The tick the skip ability's cooldown ends at. The ability is on the caster's hediff, which is only created once the
+        // stack is spawned, so the cooldown is also stored here until then.
+        private int skipCooldown;
+        public int SkipCooldown
+        {
+            get => hediff?.skipAbility?.cooldown ?? skipCooldown;
+            set
+            {
+                skipCooldown = value;
+                hediff?.skipAbility?.cooldown = value;
+            }
+        }
 
         public override IEnumerable<Gizmo> GetGizmos()
         {
@@ -525,6 +541,11 @@ namespace AlteredCarbon
         public override void ExposeData()
         {
             base.ExposeData();
+            if (Scribe.mode == LoadSaveMode.Saving)
+            {
+                skipCooldown = SkipCooldown;
+            }
+            Scribe_Values.Look(ref skipCooldown, "skipCooldown");
             Scribe_Deep.Look(ref casterPawn, "casterPawn");
             Scribe_References.Look(ref hediff, "hediff");
             Scribe_References.Look(ref needleCastingInto, "needleCastingInto");

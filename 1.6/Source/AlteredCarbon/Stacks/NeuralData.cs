@@ -16,6 +16,8 @@ namespace AlteredCarbon
     public class NeuralData : PawnData
     {
         public NeuralData neuralDataRewritten;
+        // Only the changes made in the stack editor, so they can be applied again to newer data.
+        public StackEdits stackEdits;
         public Building_NeuralMatrix trackedToMatrix;
         public ThingDef sourceStack;
         public Pawn hostPawn;
@@ -270,6 +272,11 @@ namespace AlteredCarbon
                 {
                     psylinkLevel = pawn.GetPsylinkLevel();
                 }
+                // A body that lost its brain lost the psylink with it, but the mind still has it.
+                else if (pawn.health.hediffSet.GetBrain() != null)
+                {
+                    psylinkLevel = null;
+                }
                 if (pawn.psychicEntropy != null)
                 {
                     this.currentEntropy = pawn.psychicEntropy.currentEntropy;
@@ -330,8 +337,16 @@ namespace AlteredCarbon
             }
             drugPolicy = other.drugPolicy;
             readingPolicy = other.readingPolicy;
+            inventoryStock = other.inventoryStock.CopyStockEntries();
             times = other.times.CopyList();
             thoughts = other.thoughts.CopyList();
+            // A duplicated doesn't copy inspirations, the original keeps their own inspiration.
+            inspiration = isDuplicateOperation ? null : other.inspiration.CopyInspiration();
+            joyTolerances = other.joyTolerances.CopyTolerances();
+            lastHumanMeatIngestedTick = other.lastHumanMeatIngestedTick;
+            // A copy remembers what the original did, so it's guilty too.
+            guiltyTicksLeft = other.guiltyTicksLeft;
+            autoFeeders = other.autoFeeders?.CopyDict();
             faction = other.Faction;
             isFactionLeader = other.isFactionLeader;
             traits = new List<Trait>();
@@ -339,7 +354,7 @@ namespace AlteredCarbon
             {
                 foreach (var trait in other.traits)
                 {
-                    traits.Add(new Trait(trait.def, trait.degree));
+                    traits.Add(trait.CopyTrait());
                 }
             }
             relations = other.relations.CopyList();
@@ -349,6 +364,10 @@ namespace AlteredCarbon
             relativeInvolvedInRescueQuest = other.relativeInvolvedInRescueQuest;
             nextMarriageNameChange = other.nextMarriageNameChange;
             hidePawnRelations = other.hidePawnRelations;
+            romanceEnableTick = other.romanceEnableTick;
+            virtualRelations = other.virtualRelations.CopyVirtualRelations();
+            pregnancyApproaches = other.pregnancyApproaches?.CopyDict();
+            vefPregnancyApproaches = other.vefPregnancyApproaches?.CopyDict();
             relatedPawns = other.relatedPawns.CopyList();
             skills = new List<SkillRecord>();
             if (other.skills != null)
@@ -368,10 +387,15 @@ namespace AlteredCarbon
             childhood = other.childhood;
             adulthood = other.adulthood;
             title = other.title;
+            birthLastName = other.birthLastName;
             priorities = other.priorities.CopyDict();
             psylinkLevel = other.psylinkLevel;
             abilities = other.abilities.CopyList();
             VEAbilities = other.VEAbilities.CopyList();
+            // The states are never changed once captured, so only the dictionaries are copied.
+            abilityStates = other.abilityStates?.CopyDict();
+            roleAbilityStates = other.roleAbilityStates?.CopyDict();
+            VEAbilityStates = other.VEAbilityStates?.CopyDict();
             VPE_PsycastAbilityImplant = other.VPE_PsycastAbilityImplant;
             currentEntropy = other.currentEntropy;
             currentPsyfocus = other.currentPsyfocus;
@@ -381,6 +405,7 @@ namespace AlteredCarbon
             guestStatusInt = other.guestStatusInt;
             interactionMode = other.interactionMode;
             slaveInteractionMode = other.slaveInteractionMode;
+            enabledNonExclusiveInteractions = other.enabledNonExclusiveInteractions?.CopyList();
             hostFactionInt = other.hostFactionInt;
             joinStatus = other.joinStatus;
             slaveFactionInt = other.slaveFactionInt;
@@ -400,11 +425,6 @@ namespace AlteredCarbon
             getRescuedThoughtOnUndownedBecauseOfPlayer = other.getRescuedThoughtOnUndownedBecauseOfPlayer;
             recruitable = other.recruitable;
             records = other.records.CopyDefMap();
-            savedHediffs = new List<Hediff>();
-            foreach (var otherHediff in other.savedHediffs)
-            {
-                savedHediffs.Add(MakeCopy(otherHediff, hostPawn ?? DummyPawn));
-            }
             battleActive = other.battleActive;
             battleExitTick = other.battleExitTick;
 
@@ -419,6 +439,10 @@ namespace AlteredCarbon
                 heirs = other.heirs.CopyDict();
                 bondedThings = other.bondedThings.CopyList();
                 factionPermits = other.factionPermits.CopyList();
+                highestTitles = other.highestTitles?.CopyDict();
+                lastDecreeTicks = other.lastDecreeTicks;
+                allowRoomRequirements = other.allowRoomRequirements;
+                allowApparelRequirements = other.allowApparelRequirements;
             }
             if (ModsConfig.IdeologyActive)
             {
@@ -426,6 +450,7 @@ namespace AlteredCarbon
                 previousIdeos = other.previousIdeos.CopyList();
                 joinTick = other.joinTick;
                 certainty = other.certainty;
+                babyIdeoExposure = other.babyIdeoExposure.CopyIdeoExposure();
 
                 precept_RoleSingle = other.precept_RoleSingle;
 
@@ -437,6 +462,7 @@ namespace AlteredCarbon
                 }
             }
             creepJoinerData = other.creepJoinerData?.Copy();
+            everLostEgo = other.everLostEgo;
             learningData = other.learningData?.Copy();
 
             isCopied = isDuplicateOperation || other.isCopied;
@@ -453,7 +479,29 @@ namespace AlteredCarbon
             }
 
             stackDegradation = other.stackDegradation;
+            // Last, since this can create the dummy pawn, which is restored from the data copied so far.
+            savedHediffs = new List<Hediff>();
+            foreach (var otherHediff in other.savedHediffs)
+            {
+                savedHediffs.Add(MakeCopy(otherHediff, hostPawn ?? DummyPawn));
+            }
             AssignDummyPawnReferences();
+        }
+
+        // Remakes the edited data from the current data, keeping the changes made in the stack editor. The edited data is
+        // first copied when the editor is opened, and the pawn can change before the edit is done.
+        public void RefreshEditedData()
+        {
+            // Edits ordered before the changes were stored separately can't be refreshed.
+            if (neuralDataRewritten == null || stackEdits == null)
+            {
+                return;
+            }
+            var refreshed = new NeuralData();
+            refreshed.CopyDataFrom(this);
+            refreshed.hostPawn = null;
+            stackEdits.ApplyTo(refreshed);
+            neuralDataRewritten = refreshed;
         }
 
         public void CopyOriginalData(NeuralData other)
@@ -586,6 +634,8 @@ namespace AlteredCarbon
             {
                 AC_Utils.DebugMessage(pawn.GetFullName() + " - " + "otherPawnRelations is null!");
             }
+            ApplyVirtualRelations(pawn);
+            ApplyPregnancyApproaches(pawn);
 
             foreach (var otherPawn in allPotentialRelatedPawns)
             {
@@ -891,6 +941,22 @@ namespace AlteredCarbon
 
         protected override bool CanClaimIdeoRoles(Pawn pawn) => IsDummyPawn(pawn) is false;
 
+        // While needlecasting, the sleeve still holds the roles of its own mind. They mustn't move to the needlecasting one.
+        protected override Precept_Role GetIdeoRole(Pawn pawn)
+        {
+            if (pawn.HasRemoteStack(out var remote) && remote.Needlecasted && remote.sleeveRoles != null)
+            {
+                return pawn.Ideo?.RolesListForReading.FirstOrDefault(x => x.IsAssigned(pawn) && !remote.sleeveRoles.Contains(x));
+            }
+            return base.GetIdeoRole(pawn);
+        }
+
+        // A sleeve that wasn't given the role when needlecasting into it never had it, so the mind didn't lose it.
+        protected override bool KeepsStoredIdeoRole(Pawn pawn)
+        {
+            return pawn.HasRemoteStack(out var remote) && remote.roleWithheld && remote.sourceStack?.NeuralData == this;
+        }
+
         protected override bool CanClaimSingleRole(IdeoRoleInstance chosenPawn) => base.CanClaimSingleRole(chosenPawn) || (chosenPawn?.pawn?.IsEmptySleeve() ?? false);
 
         protected override bool TryCaptureExistingOriginal(Pawn pawn)
@@ -902,9 +968,14 @@ namespace AlteredCarbon
                 OriginalGender = neuralData.OriginalGender != Gender.None ? neuralData.OriginalGender : pawn.gender;
                 if (neuralData.OriginalXenotypeName.NullOrEmpty())
                 {
-                    if (pawn.genes.xenotypeName.NullOrEmpty())
+                    // The body's custom xenotype is only the original one if the stack has none stored.
+                    if (neuralData.OriginalXenotypeDef != null)
                     {
-                        OriginalXenotypeDef = neuralData.OriginalXenotypeDef != null ? neuralData.OriginalXenotypeDef : pawn.genes.xenotype;
+                        OriginalXenotypeDef = neuralData.OriginalXenotypeDef;
+                    }
+                    else if (pawn.genes.xenotypeName.NullOrEmpty())
+                    {
+                        OriginalXenotypeDef = pawn.genes.xenotype;
                     }
                     else
                     {
@@ -971,6 +1042,7 @@ namespace AlteredCarbon
             Scribe_Values.Look(ref stackDegradation, "stackDegradation");
             Scribe_Values.Look(ref stackDegradationToAdd, "stackDegradationToAdd");
             Scribe_Deep.Look(ref neuralDataRewritten, "neuralDataRewritten");
+            Scribe_Deep.Look(ref stackEdits, "stackEdits");
             Scribe_References.Look(ref trackedToMatrix, "trackedToMatrix");
             if (VPE_PsycastAbilityImplant != null)
             {

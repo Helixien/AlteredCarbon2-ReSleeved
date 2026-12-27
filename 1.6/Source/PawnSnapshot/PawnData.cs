@@ -1,11 +1,13 @@
 using HarmonyLib;
 using RimWorld;
+using RimWorld.Planet;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using Verse;
 using Verse.AI;
+using VEF.Pawns;
 
 namespace PawnSnapshot
 {
@@ -25,10 +27,24 @@ namespace PawnSnapshot
         protected OutfitForcedHandler forcedHandler;
         protected DrugPolicy drugPolicy;
         protected ReadingPolicy readingPolicy;
+        // What the pawn carries in its inventory, like medicine. Null when the pawn had no inventory stock tracker, which
+        // keeps the body's own.
+        protected Dictionary<InventoryStockGroupDef, InventoryStockEntry> inventoryStock;
 
         public Faction faction;
         public bool isFactionLeader;
         public List<Thought_Memory> thoughts;
+        protected Inspiration inspiration;
+        // Null in snapshots taken before it was stored, or if no pawn with the recreation need was captured.
+        protected JoyToleranceSet joyTolerances;
+        // Used by ideoligions that crave human meat. The default is the same as in Pawn_MindState.
+        protected int lastHumanMeatIngestedTick = -99999;
+        // Doesn't run down while the mind isn't in a body, the same as for a pawn in a cryptosleep casket.
+        protected int guiltyTicksLeft;
+        // Who may breastfeed the pawn on their own, if it's a baby. Null if the player didn't change any settings.
+        protected Dictionary<Pawn, AutofeedMode> autoFeeders;
+        private List<Pawn> autoFeederKeys;
+        private List<AutofeedMode> autoFeederValues;
         public List<Trait> traits = new List<Trait>();
         protected List<DirectPawnRelation> relations;
         protected Dictionary<DirectPawnRelation, Pawn> otherPawnRelations;
@@ -40,16 +56,28 @@ namespace PawnSnapshot
         public BackstoryDef adulthood;
 
         public string title;
+        // The last name before any marriage, which a divorce can bring back.
+        public string birthLastName;
         public bool everSeenByPlayer;
         public bool canGetRescuedThought = true;
         public Pawn relativeInvolvedInRescueQuest;
         public MarriageNameChange nextMarriageNameChange;
         public bool hidePawnRelations;
+        // The tick romance attempts are allowed again after a failed one.
+        public int romanceEnableTick = -1;
+        // Parents that no longer exist as pawns, kept by vanilla so that their children still count as siblings.
+        protected List<VirtualPawnRelation> virtualRelations;
+        protected Dictionary<Pawn, PregnancyApproach> pregnancyApproaches;
+        // VEF's own pregnancy approaches, which it keeps apart from vanilla's.
+        protected Dictionary<Pawn, PregnancyApproachDef> vefPregnancyApproaches;
 
         protected Dictionary<WorkTypeDef, int> priorities;
         public GuestStatus guestStatusInt;
         protected PrisonerInteractionModeDef interactionMode;
         protected SlaveInteractionModeDef slaveInteractionMode;
+        // Orders that can be enabled together with the interaction mode, like blood feeding and hemogen farming.
+        // Null in snapshots taken before they were stored.
+        protected List<PrisonerInteractionModeDef> enabledNonExclusiveInteractions;
         public Faction hostFactionInt;
         protected JoinStatus joinStatus;
         protected Faction slaveFactionInt;
@@ -75,6 +103,10 @@ namespace PawnSnapshot
 
         protected List<Hediff> savedHediffs = new List<Hediff>();
         protected List<AbilityDef> abilities = new List<AbilityDef>();
+        // Cooldowns and charges. Only used for abilities the mind brings with it, as the body keeps its own abilities.
+        protected Dictionary<AbilityDef, AbilityState> abilityStates;
+        protected Dictionary<AbilityDef, AbilityState> roleAbilityStates;
+        protected Dictionary<VEF.Abilities.AbilityDef, VEAbilityState> VEAbilityStates;
 
         // original pawn data before sleeving
         protected Gender originalGender;
@@ -92,6 +124,11 @@ namespace PawnSnapshot
         protected Dictionary<Faction, Pawn> heirs = new Dictionary<Faction, Pawn>();
         protected List<Thing> bondedThings = new List<Thing>();
         protected List<FactionPermit> factionPermits = new List<FactionPermit>();
+        // The highest title the pawn ever had with each faction. Its rewards are only given for titles above it.
+        protected Dictionary<Faction, RoyalTitleDef> highestTitles;
+        protected int lastDecreeTicks = -999999;
+        protected bool allowRoomRequirements = true;
+        protected bool allowApparelRequirements = true;
 
         protected int? psylinkLevel;
         protected float currentEntropy;
@@ -108,11 +145,15 @@ namespace PawnSnapshot
         public int joinTick;
         public List<Ideo> previousIdeos;
         public float certainty;
+        // How much a baby was exposed to each ideoligion, which decides the one it joins as a child.
+        protected List<Pawn_IdeoTracker.IdeoExposureWeight> babyIdeoExposure;
         public Precept_RoleMulti precept_RoleMulti;
         public Precept_RoleSingle precept_RoleSingle;
 
         // Anomaly
         protected CreepJoinerData creepJoinerData;
+        // Set once the pawn's ego was wiped, e.g. by a ghoul transformation. It disables a creep joiner's effects.
+        public bool everLostEgo;
 
         // Biotech
         protected LearningData learningData;
@@ -123,6 +164,9 @@ namespace PawnSnapshot
         public BodyTypeDef bodyType;
         public HairDef hairDef;
         public BeardDef beardDef;
+        // Null in snapshots taken before they were stored, or without Ideology.
+        public TattooDef faceTattoo;
+        public TattooDef bodyTattoo;
         public Color hairColor;
         public Color? skinColorOverride;
         public Color skinColorBase;
@@ -173,8 +217,20 @@ namespace PawnSnapshot
             }
             drugPolicy = pawn.drugs?.CurrentPolicy;
             readingPolicy = pawn.reading?.CurrentPolicy;
+            inventoryStock = pawn.inventoryStock?.stockEntries.CopyStockEntries();
             times = pawn.timetable?.times.CopyList();
             thoughts = pawn.needs?.mood?.thoughts?.memories?.Memories.Select(t => t.Clone()).ToList();
+            inspiration = pawn.mindState?.inspirationHandler?.CurState.CopyInspiration();
+            lastHumanMeatIngestedTick = pawn.mindState?.lastHumanMeatIngestedTick ?? -99999;
+            guiltyTicksLeft = pawn.guilt?.guiltyTicksLeft ?? 0;
+            autoFeeders = pawn.mindState?.autoFeeders?.Count > 0 ? pawn.mindState.autoFeeders.CopyDict() : null;
+            // A mind in a body without the recreation need keeps the tolerances stored before.
+            if (pawn.needs?.joy != null)
+            {
+                joyTolerances = pawn.needs.joy.tolerances.CopyTolerances();
+            }
+            abilityStates = AbilityState.CaptureAll(pawn.abilities?.abilities);
+            VEAbilityStates = VEAbilityState.CaptureAll(pawn.GetComp<VEF.Abilities.CompAbilities>()?.LearnedAbilities);
             faction = pawn.Faction;
             // Assigned every time, so re-capturing a former leader into the same data clears it.
             isFactionLeader = pawn.Faction != null && pawn.Faction.leader == pawn;
@@ -183,13 +239,21 @@ namespace PawnSnapshot
             {
                 foreach (var trait in pawn.story.traits.allTraits)
                 {
-                    if (trait.sourceGene is null && trait.suppressedByGene is null)
+                    // Traits suppressed by the body's genes are still part of the mind. Only those given by genes aren't.
+                    if (trait.sourceGene is null)
                     {
                         if (ignoredTraitDefNames != null && ignoredTraitDefNames.Contains(trait.def.defName))
                         {
                             continue;
                         }
-                        traits.Add(new Trait(trait.def, trait.degree));
+                        if (traits.Any(x => x.def == trait.def && x.degree == trait.degree))
+                        {
+                            continue;
+                        }
+                        var copy = trait.CopyTrait();
+                        // Suppression by traits from genes stays with the body too, so it's only kept for the mind's own traits.
+                        copy.suppressedByTrait = trait.Suppressed && IsSuppressedByOwnTrait(trait, pawn.story.traits.allTraits);
+                        traits.Add(copy);
                     }
                 }
             }
@@ -201,6 +265,12 @@ namespace PawnSnapshot
                 relativeInvolvedInRescueQuest = pawn.relations.relativeInvolvedInRescueQuest;
                 nextMarriageNameChange = pawn.relations.nextMarriageNameChange;
                 hidePawnRelations = pawn.relations.hidePawnRelations;
+                romanceEnableTick = pawn.relations.romanceEnableTick;
+                virtualRelations = pawn.relations.virtualRelations.CopyVirtualRelations();
+                pregnancyApproaches = pawn.relations.pregnancyApproaches
+                    .Where(static x => x.Key != null).ToDictionary(static x => x.Key, static x => x.Value);
+                vefPregnancyApproaches = GetVefPregnancyApproaches(pawn.relations)?
+                    .Where(static x => x.Key != null && x.Value != null).ToDictionary(static x => x.Key, static x => x.Value);
                 relations = pawn.relations.DirectRelations.Where(x => x.def != PawnRelationDefOf.Overseer).ToList();
                 otherPawnRelations = new Dictionary<DirectPawnRelation, Pawn>();
                 foreach (var rel in pawn.relations.PotentiallyRelatedPawns.ToList())
@@ -236,6 +306,7 @@ namespace PawnSnapshot
             childhood = pawn.story?.Childhood;
             adulthood = pawn.story?.Adulthood;
             title = pawn.story?.title;
+            birthLastName = pawn.story?.birthLastName;
 
             priorities = new Dictionary<WorkTypeDef, int>();
             if (pawn.workSettings != null && pawn.workSettings.priorities != null)
@@ -250,6 +321,7 @@ namespace PawnSnapshot
                 guestStatusInt = pawn.guest.GuestStatus;
                 interactionMode = pawn.guest.interactionMode;
                 slaveInteractionMode = pawn.guest.slaveInteractionMode;
+                enabledNonExclusiveInteractions = pawn.guest.enabledNonExclusiveInteractions.CopyList();
                 hostFactionInt = pawn.guest.HostFaction;
                 joinStatus = pawn.guest.joinStatus;
                 slaveFactionInt = pawn.guest.SlaveFaction;
@@ -278,7 +350,7 @@ namespace PawnSnapshot
             savedHediffs = new List<Hediff>();
             foreach (var hediff in pawn.health.hediffSet.hediffs)
             {
-                if (ModsConfig.AnomalyActive && hediff.def == HediffDefOf.Inhumanized)
+                if (IsMindHediff(hediff.def))
                 {
                     savedHediffs.Add(MakeCopy(hediff, pawn));
                 }
@@ -305,6 +377,11 @@ namespace PawnSnapshot
                 if (pawn.style is not null)
                 {
                     beardDef = pawn.style.beardDef;
+                    if (ModsConfig.IdeologyActive)
+                    {
+                        faceTattoo = pawn.style.FaceTattoo;
+                        bodyTattoo = pawn.style.BodyTattoo;
+                    }
                 }
                 if (pawn.genes is not null)
                 {
@@ -368,6 +445,10 @@ namespace PawnSnapshot
                     }
                 }
                 factionPermits = pawn.royalty.factionPermits.CopyList();
+                highestTitles = pawn.royalty.highestTitles.CopyDict();
+                lastDecreeTicks = pawn.royalty.lastDecreeTicks;
+                allowRoomRequirements = pawn.royalty.allowRoomRequirements;
+                allowApparelRequirements = pawn.royalty.allowApparelRequirements;
             }
 
             if (ModsConfig.IdeologyActive)
@@ -378,17 +459,18 @@ namespace PawnSnapshot
                     certainty = pawn.ideo.Certainty;
                     previousIdeos = pawn.ideo.PreviousIdeos.CopyList();
                     joinTick = pawn.ideo.joinTick;
-
-                    Precept_Role role = pawn.Ideo.GetRole(pawn);
-                    if (role is Precept_RoleMulti multi)
+                }
+                babyIdeoExposure = pawn.ideo?.babyIdeoExposure.CopyIdeoExposure();
+                // Assigned every time, so re-capturing a pawn that lost its role into the same data clears it. A pawn
+                // that can't claim roles (like a dummy pawn) never holds the role, so capturing it keeps the stored one.
+                if (CanClaimIdeoRoles(pawn))
+                {
+                    Precept_Role role = GetIdeoRole(pawn);
+                    if (role != null || !KeepsStoredIdeoRole(pawn))
                     {
-                        precept_RoleMulti = multi;
-                        precept_RoleSingle = null;
-                    }
-                    else if (role is Precept_RoleSingle single)
-                    {
-                        precept_RoleMulti = null;
-                        precept_RoleSingle = single;
+                        precept_RoleMulti = role as Precept_RoleMulti;
+                        precept_RoleSingle = role as Precept_RoleSingle;
+                        roleAbilityStates = AbilityState.CaptureAll(role?.AbilitiesFor(pawn));
                     }
                 }
 
@@ -399,6 +481,7 @@ namespace PawnSnapshot
             }
 
             creepJoinerData = pawn.IsCreepJoiner ? CreepJoinerData.CaptureFrom(pawn.creepjoiner) : null;
+            everLostEgo = pawn.everLostEgo;
             learningData = ModsConfig.BiotechActive ? LearningData.CaptureFrom(pawn) : null;
 
             foreach (var modEntry in ModCompatibilityEntries)
@@ -414,7 +497,8 @@ namespace PawnSnapshot
             { "Mlie.SYRIndividuality", typeof(IndividualityCompatibilityEntry) },
             { "LovelyDovey.Sex.WithEuterpe", typeof(IntimacyCompatibilityEntry) },
             { "Euterpe.MilkyTitfuck", typeof(LactationExpansionCompatibilityEntry) },
-            { "Community.Psychology.UnofficialUpdate", typeof(PsychologyCompatibilityEntry) },
+            { PsychologyCompatibilityEntry.ResurrectedId, typeof(PsychologyCompatibilityEntry) },
+            { PsychologyCompatibilityEntry.OriginalId, typeof(PsychologyCompatibilityEntry) },
             { "rim.job.world", typeof(RimJobWorldCompatibilityEntry) },
             { "eagleowl.sd.core", typeof(ShameAndDesireCompatibilityEntry) },
             { "vanillaexpanded.skills", typeof(VanillaSkillsExpandedCompatibilityEntry) },
@@ -461,6 +545,15 @@ namespace PawnSnapshot
             return newHediff;
         }
 
+        // Hediffs that belong to the mind instead of the body.
+        private static bool IsMindHediff(HediffDef def) => ModsConfig.AnomalyActive && (def == HediffDefOf.Inhumanized || IsCubeHediff(def));
+
+        // The withdrawal and anger only exist along with the interest, and the withdrawal causes errors without it.
+        private static bool IsCubeHediff(HediffDef def)
+        {
+            return def == HediffDefOf.CubeInterest || def == HediffDefOf.CubeWithdrawal || def == HediffDefOf.CubeRage;
+        }
+
         protected Name GetNameCopy(Name other)
         {
             var name = GetNameCopyInt(other);
@@ -486,6 +579,7 @@ namespace PawnSnapshot
 
         public void RestoreTo(Pawn pawn, PawnRestoreOptions options)
         {
+            options.ResolveCurrentPawn = ResolveCurrentPawn;
             RemoveStaleReferences();
             pawn.Name = GetNameCopy(name);
             if (kindDef != null)
@@ -498,11 +592,12 @@ namespace PawnSnapshot
             }
             if (options.RestoreBody)
             {
-                RestoreBody(pawn);
+                RestoreBody(pawn, options);
             }
             PawnComponentsUtility.CreateInitialComponents(pawn);
             PawnComponentsUtility.AddAndRemoveDynamicComponents(pawn);
             RestoreCreepJoiner(pawn, options);
+            pawn.everLostEgo = everLostEgo;
             if (isFactionLeader && options.RestoreFactionLeadership && pawn.Faction != null)
             {
                 pawn.Faction.leader = pawn;
@@ -514,7 +609,7 @@ namespace PawnSnapshot
             }
             if (ModsConfig.IdeologyActive && options.RestoreIdeology)
             {
-                RestoreIdeology(pawn);
+                RestoreIdeology(pawn, options);
             }
 
 			RestoreThoughts(pawn, options);
@@ -523,7 +618,7 @@ namespace PawnSnapshot
             ResetRelationships(pawn);
             if (options.RestoreRelations)
             {
-				ApplyRelations(pawn, options.ReplacedPawn);
+				ApplyRelations(pawn, options);
             }
             RestoreAbilities(pawn, options);
             AssignSkills(pawn);
@@ -533,6 +628,11 @@ namespace PawnSnapshot
             SetHediffs(pawn);
             if (ModsConfig.BiotechActive)
                 learningData?.RestoreTo(pawn);
+            RestoreInspiration(pawn, options);
+            RestoreJoyTolerances(pawn);
+            RestoreAutoFeeders(pawn);
+            if (options.RestoreGuilt && pawn.guilt != null)
+                pawn.guilt.guiltyTicksLeft = guiltyTicksLeft;
 
             foreach (var modEntry in ModCompatibilityEntries)
             {
@@ -540,7 +640,7 @@ namespace PawnSnapshot
             }
         }
 
-        private void RestoreBody(Pawn pawn)
+        private void RestoreBody(Pawn pawn, PawnRestoreOptions options)
         {
             if (OriginalGender != Gender.None)
             {
@@ -576,6 +676,17 @@ namespace PawnSnapshot
             if (beardDef != null)
             {
                 pawn.style.beardDef = beardDef;
+            }
+            if (ModsConfig.IdeologyActive && options.RestoreTattoos)
+            {
+                if (faceTattoo != null)
+                {
+                    pawn.style.FaceTattoo = faceTattoo;
+                }
+                if (bodyTattoo != null)
+                {
+                    pawn.style.BodyTattoo = bodyTattoo;
+                }
             }
         }
 
@@ -635,22 +746,108 @@ namespace PawnSnapshot
 
         private void SetHediffs(Pawn pawn)
         {
-            foreach (var hediff in pawn.health.hediffSet.hediffs.ToList())
-            {
-                if (ModsConfig.AnomalyActive && hediff.def == HediffDefOf.Inhumanized)
-                {
-                    pawn.health.RemoveHediff(hediff);
-                }
-            }
+            RemoveMindHediffs(pawn);
 
             if (savedHediffs != null)
             {
+                // Deactivating the cube cures every pawn, but it can't reach a mind that's stored at the time.
+                var skipCubeHediffs = savedHediffs.Any(static x => IsCubeHediff(x.def)) && !GoldenCubeExists();
                 foreach (var hediff in savedHediffs)
                 {
+                    if (skipCubeHediffs && IsCubeHediff(hediff.def))
+                        continue;
                     var newCopy = MakeCopy(hediff, pawn);
                     pawn.health.AddHediff(newCopy);
                 }
             }
+        }
+
+        // Removes hediffs that belong to the pawn's mind, for when it's replaced or removed.
+        public static void RemoveMindHediffs(Pawn pawn)
+        {
+            foreach (var hediff in pawn.health.hediffSet.hediffs.ToList())
+            {
+                // Removing the cube interest also removes the anger, so it may already be gone.
+                if (IsMindHediff(hediff.def) && pawn.health.hediffSet.hediffs.Contains(hediff))
+                    pawn.health.RemoveHediff(hediff);
+            }
+        }
+
+        private static bool GoldenCubeExists()
+        {
+            var cubes = new List<Thing>();
+            foreach (var map in Find.Maps)
+            {
+                ThingOwnerUtility.GetAllThingsRecursively(map, ThingRequest.ForDef(ThingDefOf.GoldenCube), cubes);
+                if (cubes.Count > 0)
+                    return true;
+            }
+            foreach (var worldObject in Find.WorldObjects.AllWorldObjects)
+            {
+                if (ContainsGoldenCube(worldObject))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool ContainsGoldenCube(WorldObject worldObject)
+        {
+            List<Thing> things;
+            // A travelling gravship isn't a thing holder, although it carries the things and pawns of its map.
+            if (worldObject is Gravship gravship)
+                things = gravship.Things.Concat(gravship.Pawns).ToList();
+            // Maps were already checked.
+            else if (worldObject is IThingHolder holder && worldObject is not MapParent { HasMap: true })
+                things = ThingOwnerUtility.GetAllThingsRecursively(holder);
+            else
+                return false;
+
+            if (things.Any(static x => x.def == ThingDefOf.GoldenCube))
+                return true;
+
+            // What the things hold themselves. Needed for gravships, and for Vehicle Framework's aerial vehicles, which only
+            // report the vehicle and not its cargo.
+            var holders = new List<IThingHolder>();
+            ThingOwnerUtility.AppendThingHoldersFromThings(holders, things);
+            return holders.Any(static x => ThingOwnerUtility.GetAllThingsRecursively(x).Any(static y => y.def == ThingDefOf.GoldenCube));
+        }
+
+        // Set directly, since starting it normally would send a letter, reset its duration and check whether it can occur.
+        // The mind state was already replaced while restoring thoughts, so the body's previous inspiration is gone.
+        private void RestoreInspiration(Pawn pawn, PawnRestoreOptions options)
+        {
+            if (options.RestoreInspiration is false || inspiration is null)
+            {
+                return;
+            }
+            var copy = inspiration.CopyInspiration();
+            copy.pawn = pawn;
+            pawn.mindState.inspirationHandler.curState = copy;
+        }
+
+        // The mind state was already replaced while restoring thoughts, so there are no settings of the previous mind left.
+        private void RestoreAutoFeeders(Pawn pawn)
+        {
+            if (autoFeeders is null)
+                return;
+            foreach (var autoFeeder in autoFeeders)
+            {
+                var feeder = ResolveCurrentPawn(autoFeeder.Key);
+                if (feeder != null && feeder != pawn)
+                    pawn.mindState.autoFeeders[feeder] = autoFeeder.Value;
+            }
+        }
+
+        private void RestoreJoyTolerances(Pawn pawn)
+        {
+            if (pawn.needs is null)
+            {
+                return;
+            }
+            // The body may not have the need yet, for example if it was an empty sleeve until now.
+            pawn.needs.AddOrRemoveNeedsAsAppropriate();
+            // The body's own tolerances belong to its previous mind, so they aren't kept.
+            pawn.needs.joy?.tolerances = joyTolerances.CopyTolerances() ?? new JoyToleranceSet();
         }
 
         private void ResetRelationships(Pawn pawn)
@@ -676,13 +873,17 @@ namespace PawnSnapshot
 
 			var stillRelatedToMe = pawn.relations.pawnsWithDirectRelationsWithMe
 				.Where(x => x.relations?.directRelations.Any(r => r.otherPawn == pawn) is true).ToList();
+            // The new tracker starts without them, so the relationship records and partners mustn't keep this pawn.
+            pawn.relations.CleanupVirtualRelationReferences();
+            RemovePartnersPregnancyApproaches(pawn);
             pawn.relations = new Pawn_RelationsTracker(pawn)
             {
                 everSeenByPlayer = everSeenByPlayer,
                 canGetRescuedThought = canGetRescuedThought,
                 relativeInvolvedInRescueQuest = relativeInvolvedInRescueQuest,
                 nextMarriageNameChange = nextMarriageNameChange,
-                hidePawnRelations = hidePawnRelations
+                hidePawnRelations = hidePawnRelations,
+                romanceEnableTick = romanceEnableTick
             };
             pawn.relations.directRelations = old;
 			foreach (var other in stillRelatedToMe)
@@ -691,8 +892,92 @@ namespace PawnSnapshot
 			}
         }
 
-		private void ApplyRelations(Pawn pawn, Pawn replacedPawn)
+        // VEF's getter adds an entry to its static dictionary for every tracker it's called on, which is never removed.
+        // This one only reads it, so capturing or replacing a tracker without VEF's approaches adds nothing.
+        private static Dictionary<Pawn, PregnancyApproachDef> GetVefPregnancyApproaches(Pawn_RelationsTracker tracker)
+        {
+            return VanillaExpandedFramework_Pawn_RelationsTracker_ExposeData_Patch.pawnPregnancyApproachData
+                .TryGetValue(tracker, out var data) ? data?.partners : null;
+        }
+
+        private static void RemovePartnersPregnancyApproaches(Pawn pawn)
+        {
+            foreach (var partner in pawn.relations.pregnancyApproaches.Keys)
+            {
+                partner?.relations?.pregnancyApproaches.Remove(pawn);
+            }
+            var vefApproaches = GetVefPregnancyApproaches(pawn.relations);
+            if (vefApproaches != null)
+            {
+                foreach (var partner in vefApproaches.Keys)
+                {
+                    if (partner?.relations != null)
+                        GetVefPregnancyApproaches(partner.relations)?.Remove(pawn);
+                }
+            }
+            // The tracker is replaced, so VEF's entry for it would only keep it alive.
+            VanillaExpandedFramework_Pawn_RelationsTracker_ExposeData_Patch.pawnPregnancyApproachData.Remove(pawn.relations);
+        }
+
+        // Restored with the direct relations. Altered Carbon restores those itself, so it calls this as well.
+        protected void ApplyVirtualRelations(Pawn pawn)
+        {
+            if (virtualRelations != null)
+            {
+                foreach (var relation in virtualRelations)
+                {
+                    if (relation.record != null)
+                    {
+                        pawn.relations.virtualRelations.Add(new VirtualPawnRelation(relation.def, relation.record, relation.startTicks));
+                        relation.record.AddReference(pawn);
+                    }
+                }
+            }
+        }
+
+        // Also called by Altered Carbon, the same as ApplyVirtualRelations.
+        protected void ApplyPregnancyApproaches(Pawn pawn, Pawn replacedPawn = null)
+        {
+            // Both partners store the approach, the same way vanilla and VEF set it.
+            if (pregnancyApproaches != null)
+            {
+                foreach (var approach in pregnancyApproaches)
+                {
+                    var partner = ResolvePregnancyPartner(approach.Key, pawn, replacedPawn);
+                    if (partner != null)
+                    {
+                        pawn.relations.pregnancyApproaches[partner] = approach.Value;
+                        partner.relations.pregnancyApproaches[pawn] = approach.Value;
+                    }
+                }
+            }
+            if (vefPregnancyApproaches != null)
+            {
+                foreach (var approach in vefPregnancyApproaches)
+                {
+                    var partner = ResolvePregnancyPartner(approach.Key, pawn, replacedPawn);
+                    if (partner != null)
+                    {
+                        pawn.relations.GetAdditionalPregnancyApproachData().partners[partner] = approach.Value;
+                        partner.relations.GetAdditionalPregnancyApproachData().partners[pawn] = approach.Value;
+                    }
+                }
+            }
+        }
+
+        private Pawn ResolvePregnancyPartner(Pawn partner, Pawn pawn, Pawn replacedPawn)
+        {
+            var resolved = ResolveCurrentPawn(partner);
+            if (resolved?.relations is null || resolved == pawn || resolved == replacedPawn)
+            {
+                return null;
+            }
+            return resolved;
+        }
+
+		private void ApplyRelations(Pawn pawn, PawnRestoreOptions options)
 		{
+			var replacedPawn = options.ReplacedPawn;
 			if (replacedPawn?.relations is not null)
 			{
 				ReleaseCapturedRelations(replacedPawn);
@@ -717,6 +1002,9 @@ namespace PawnSnapshot
                     }
                 }
             }
+            ApplyVirtualRelations(pawn);
+            if (options.RestorePregnancyApproaches)
+                ApplyPregnancyApproaches(pawn, replacedPawn);
 			RestoreOthersSocialMemories(pawn);
             if (relatedPawns != null)
             {
@@ -820,6 +1108,8 @@ namespace PawnSnapshot
             pawn.story.childhood = childhood;
             pawn.story.adulthood = adulthood;
             pawn.story.title = title;
+            // Snapshots taken before it was stored use the current last name.
+            pawn.story.birthLastName = birthLastName ?? (name as NameTriple)?.Last;
             if (pawn.records is null)
             {
                 pawn.records = new Pawn_RecordsTracker(pawn);
@@ -840,8 +1130,12 @@ namespace PawnSnapshot
             RemoveStalePolicies();
             RemoveStaleBattle();
             RemoveDiscardedPawns();
+            highestTitles?.RemoveAll(static x => x.Key == null || !Find.FactionManager.AllFactionsListForReading.Contains(x.Key));
             bondedThings?.RemoveAll(thing => thing.DestroyedOrNull());
+            // Before the roles, since they're checked against the current ideoligion.
+            RemoveStaleIdeos();
             RemoveStaleRoles();
+            RemoveStaleVirtualRelations();
             // The list is used directly, since the property would also create the entries this snapshot doesn't have yet.
             if (modCompatibilityEntries != null)
             {
@@ -889,7 +1183,39 @@ namespace PawnSnapshot
             otherPawnRelations?.RemoveAll((KeyValuePair<DirectPawnRelation, Pawn> kvp) => kvp.Value != null && kvp.Value.Discarded);
             otherPawnSocialMemories?.RemoveAll(record => record?.holder != null && record.holder.Discarded);
             thoughts?.RemoveAll(thought => thought?.otherPawn != null && thought.otherPawn.Discarded);
+            pregnancyApproaches?.RemoveAll(static x => x.Key == null || x.Key.Discarded);
+            autoFeeders?.RemoveAll(static x => x.Key == null || x.Key.Discarded);
+            vefPregnancyApproaches?.RemoveAll(static x => x.Key == null || x.Key.Discarded);
+            relatedPawns?.RemoveAll(static x => x == null || x.Discarded);
+            heirs?.RemoveAll(static x => x.Key == null || x.Value is { Discarded: true });
         }
+
+        // A record is removed once at most one pawn still refers to it (only through a dev mode action for now).
+        private void RemoveStaleVirtualRelations()
+        {
+            virtualRelations?.RemoveAll(static x => x.record == null
+                || !Find.RelationshipRecords.Records.TryGetValue(x.record.ID, out var record) || record != x.record);
+        }
+
+        // An ideoligion is removed once no faction has it and no pawn on a map follows it. Snapshots don't count.
+        private void RemoveStaleIdeos()
+        {
+            previousIdeos?.RemoveAll(static x => IsStaleIdeo(x));
+            babyIdeoExposure?.RemoveAll(static x => x.ideo == null || IsStaleIdeo(x.ideo));
+            if (IsStaleIdeo(ideoForConversion))
+                ideoForConversion = null;
+            if (!IsStaleIdeo(ideo))
+                return;
+
+            // Vanilla also moves the followers of a removed ideoligion to their faction's primary one. It otherwise picks
+            // a random one, but this can run while saving, so the player's is used to avoid randomness there.
+            ideo = faction?.ideos?.PrimaryIdeo ?? Faction.OfPlayerSilentFail?.ideos?.PrimaryIdeo;
+            certainty = ConversionTuning.InitialCertaintyRange.Average;
+            joinTick = Find.TickManager.TicksGame;
+            previousIdeos?.Remove(ideo);
+        }
+
+        private static bool IsStaleIdeo(Ideo ideo) => ideo != null && !Find.IdeoManager.IdeosListForReading.Contains(ideo);
 
         // A reform can remove a role from the ideoligion, which then no longer offers it or its abilities.
         private void RemoveStaleRoles()
@@ -933,6 +1259,11 @@ namespace PawnSnapshot
             pawn.drugs.CurrentPolicy = drugPolicy;
             pawn.reading = new Pawn_ReadingTracker(pawn);
             pawn.reading.CurrentPolicy = readingPolicy;
+            if (inventoryStock != null)
+            {
+                pawn.inventoryStock ??= new Pawn_InventoryStockTracker(pawn);
+                pawn.inventoryStock.stockEntries = inventoryStock.CopyStockEntries();
+            }
             pawn.ageTracker.AgeChronologicalTicks = ageChronologicalTicks;
             pawn.timetable = new Pawn_TimetableTracker(pawn);
 
@@ -968,6 +1299,8 @@ namespace PawnSnapshot
                 pawn.guest.interactionMode = PrisonerInteractionModeDefOf.MaintainOnly;
 
             pawn.guest.slaveInteractionMode = slaveInteractionMode;
+            if (enabledNonExclusiveInteractions != null)
+                pawn.guest.enabledNonExclusiveInteractions = enabledNonExclusiveInteractions.CopyList();
             pawn.guest.hostFactionInt = hostFactionInt;
             pawn.guest.joinStatus = joinStatus;
             pawn.guest.slaveFactionInt = slaveFactionInt;
@@ -1014,19 +1347,16 @@ namespace PawnSnapshot
 
         private void RestoreAbilities(Pawn pawn, PawnRestoreOptions options)
         {
-            var oldAbilities = pawn.abilities?.abilities.Select(x => x.def).ToList();
+            var oldAbilities = pawn.abilities?.abilities;
             pawn.abilities = new Pawn_AbilityTracker(pawn);
             if (oldAbilities != null)
             {
                 foreach (var ability in oldAbilities)
                 {
-                    if (IsNaturalAbility(pawn, ability))
+                    // The ability itself is kept rather than gained again, which would reset its cooldown and charges.
+                    if (IsNaturalAbility(pawn, ability.def) || (options.RetainExtraAbility?.Invoke(ability.def) ?? false))
                     {
-                        pawn.abilities.GainAbility(ability);
-                    }
-                    else if (options.RetainExtraAbility?.Invoke(ability) ?? false)
-                    {
-                        pawn.abilities.GainAbility(ability);
+                        pawn.abilities.abilities.Add(ability);
                     }
                 }
             }
@@ -1035,6 +1365,8 @@ namespace PawnSnapshot
                 // Vanilla grants these when the creep joiner is generated, so a new body doesn't have them yet.
                 GainAbilities(pawn, pawn.creepjoiner.benefit?.abilities);
                 GainAbilities(pawn, pawn.creepjoiner.downside?.abilities);
+                AbilityState.ApplyAll(abilityStates, pawn.abilities.abilities, pawn.creepjoiner.benefit?.abilities);
+                AbilityState.ApplyAll(abilityStates, pawn.abilities.abilities, pawn.creepjoiner.downside?.abilities);
             }
             var compAbilities = pawn.GetComp<VEF.Abilities.CompAbilities>();
             if (compAbilities?.LearnedAbilities != null)
@@ -1091,6 +1423,7 @@ namespace PawnSnapshot
                     {
                         pawn.abilities.GainAbility(def);
                     }
+                    AbilityState.ApplyAll(abilityStates, pawn.abilities.abilities, abilities);
                 }
 
                 if (VEAbilities.NullOrEmpty() is false)
@@ -1101,12 +1434,15 @@ namespace PawnSnapshot
                         {
                             compAbilities.GiveAbility(ability);
                         }
+                        VEAbilityState.ApplyAll(VEAbilityStates, compAbilities.LearnedAbilities, VEAbilities);
                     }
                 }
             }
         }
 
-        private void RestoreTraits(Pawn pawn, PawnRestoreOptions options)
+        // Replaces the pawn's traits, except those given by its genes. The body's genes and their traits then suppress the
+        // restored ones the same way as if the genes were added to a pawn that already had them.
+        public void RestoreTraits(Pawn pawn, PawnRestoreOptions options)
         {
             var traitsToRemove = pawn.story.traits.allTraits.Where(x => x.sourceGene is null).ToList();
             if (options.IgnoredTraitDefNames != null)
@@ -1115,8 +1451,12 @@ namespace PawnSnapshot
             }
             foreach (var trait in traitsToRemove)
             {
-                pawn.story.traits.RemoveTrait(trait);
+                // RemoveTrait ignores suppressed traits, so they'd stay on the body.
+                trait.suppressedByTrait = false;
+                trait.suppressedByGene = null;
+                pawn.story.traits.RemoveTrait(trait, unsuppressConflicts: true);
             }
+            RegainGeneTraits(pawn);
             if (traits != null)
             {
                 foreach (Trait trait in traits)
@@ -1125,9 +1465,92 @@ namespace PawnSnapshot
                     {
                         continue;
                     }
-                    pawn.story.traits.GainTrait(new Trait(trait.def, trait.degree));
+                    RestoreTrait(pawn, trait);
                 }
             }
+        }
+
+        private void RestoreTrait(Pawn pawn, Trait trait)
+        {
+            var traitSet = pawn.story.traits;
+            var copy = trait.CopyTrait();
+            var conflictingGeneTraits = traitSet.allTraits.Where(x => x.sourceGene != null && !x.Suppressed && trait.def.CanSuppress(x)).ToList();
+            copy.suppressedByTrait = IsSuppressedByOwnTrait(trait, traits)
+                || (trait.def.canBeSuppressed && conflictingGeneTraits.Count > 0);
+
+            if (!copy.suppressedByTrait && !IsSuppressedByGene(pawn, trait))
+            {
+                // Only traits that can't be suppressed get here with conflicts, and suppress the gene's trait instead.
+                foreach (var geneTrait in conflictingGeneTraits)
+                    geneTrait.suppressedByTrait = true;
+                traitSet.GainTrait(copy);
+                return;
+            }
+
+            // GainTrait rejects a trait if a gene already gives the same one.
+            AddSuppressedTrait(pawn, copy);
+        }
+
+        // Vanilla only gives these when a gene is added, so a body can be missing them: either its traits were reset, or its
+        // mind already had the same trait when the gene was added, which prevents the gene from adding its own.
+        public static void RegainGeneTraits(Pawn pawn)
+        {
+            if (ModsConfig.BiotechActive is false || pawn.genes is null)
+            {
+                return;
+            }
+            var traitSet = pawn.story.traits;
+            foreach (var gene in pawn.genes.GenesListForReading)
+            {
+                if (gene.def.forcedTraits is null)
+                {
+                    continue;
+                }
+                foreach (var forcedTrait in gene.def.forcedTraits)
+                {
+                    if (traitSet.allTraits.Any(x => x.sourceGene == gene && x.def == forcedTrait.def && x.degree == forcedTrait.degree))
+                    {
+                        continue;
+                    }
+                    var trait = new Trait(forcedTrait.def, forcedTrait.degree) { sourceGene = gene };
+                    // GainTrait would let the trait of an overridden gene suppress the one from the gene overriding it.
+                    if (gene.Overridden)
+                        AddSuppressedTrait(pawn, trait);
+                    else
+                        traitSet.GainTrait(trait, suppressConflicts: true);
+                }
+            }
+            traitSet.RecalculateSuppression();
+        }
+
+        // Adds a trait without GainTrait's checks for conflicts. A suppressed trait has no effects to apply, but as in
+        // vanilla, the pawn has its abilities.
+        private static void AddSuppressedTrait(Pawn pawn, Trait trait)
+        {
+            pawn.story.traits.allTraits.Add(trait);
+            trait.pawn = pawn;
+            pawn.story.traits.RecalculateSuppression();
+            var traitAbilities = trait.CurrentData.abilities;
+            if (traitAbilities != null && pawn.abilities != null)
+            {
+                foreach (var ability in traitAbilities)
+                    pawn.abilities.GainAbility(ability);
+            }
+        }
+
+        // Whether another trait that isn't given by a gene suppresses this one, which is the case for both minds and pawns.
+        private static bool IsSuppressedByOwnTrait(Trait trait, List<Trait> allTraits)
+        {
+            return trait.suppressedByTrait
+                && allTraits.Any(x => x != trait && x.sourceGene is null && !x.suppressedByTrait && x.def.CanSuppress(trait));
+        }
+
+        // Same check as in TraitSet.RecalculateSuppression.
+        private static bool IsSuppressedByGene(Pawn pawn, Trait trait)
+        {
+            return ModsConfig.BiotechActive && pawn.genes != null && pawn.genes.GenesListForReading.Any(gene => gene.Active
+                && gene.def.suppressedTraits != null
+                && gene.def.suppressedTraits.Any(x => x.def == trait.def && x.degree == trait.degree));
         }
 
 		private void RestoreThoughts(Pawn pawn, PawnRestoreOptions options)
@@ -1162,7 +1585,7 @@ namespace PawnSnapshot
                 }
                 pawn.needs.mood.thoughts.situational.Notify_SituationalThoughtsDirty();
             }
-            pawn.mindState = new Pawn_MindState(pawn);
+            pawn.mindState = new Pawn_MindState(pawn) { lastHumanMeatIngestedTick = lastHumanMeatIngestedTick };
         }
 
         protected virtual void FilterRestoredThoughts(Pawn pawn)
@@ -1173,20 +1596,27 @@ namespace PawnSnapshot
 
         protected virtual bool CanClaimIdeoRoles(Pawn pawn) => true;
 
+        // The role that belongs to the pawn's mind.
+        protected virtual Precept_Role GetIdeoRole(Pawn pawn) => pawn.Ideo?.GetRole(pawn);
+
+        // Whether the stored role is kept when capturing a pawn without one.
+        protected virtual bool KeepsStoredIdeoRole(Pawn pawn) => false;
+
         protected virtual bool CanClaimSingleRole(IdeoRoleInstance chosenPawn) => chosenPawn?.pawn is null || chosenPawn.pawn.Dead;
 
         protected virtual bool CanCodeBondedWeapons(Pawn pawn) => true;
 
-        private void RestoreIdeology(Pawn pawn)
+        private void RestoreIdeology(Pawn pawn, PawnRestoreOptions options)
         {
             pawn.ideo = new Pawn_IdeoTracker(pawn);
+            pawn.ideo.babyIdeoExposure = babyIdeoExposure.CopyIdeoExposure();
             if (ideo != null)
             {
                 pawn.ideo.ideo = ideo;
                 pawn.ideo.certaintyInt = certainty;
                 pawn.ideo.previousIdeos = previousIdeos.CopyList();
                 pawn.ideo.joinTick = joinTick;
-                if (CanClaimIdeoRoles(pawn))
+                if (options.RestoreIdeoRoles && CanClaimIdeoRoles(pawn))
                 {
                     if (precept_RoleMulti != null)
                     {
@@ -1200,6 +1630,7 @@ namespace PawnSnapshot
                             });
                         }
                         precept_RoleMulti.FillOrUpdateAbilities();
+                        AbilityState.ApplyAll(roleAbilityStates, precept_RoleMulti.AbilitiesFor(pawn));
                     }
                     if (precept_RoleSingle != null && CanClaimSingleRole(precept_RoleSingle.chosenPawn))
                     {
@@ -1208,6 +1639,7 @@ namespace PawnSnapshot
                             pawn = pawn
                         };
                         precept_RoleSingle.FillOrUpdateAbilities();
+                        AbilityState.ApplyAll(roleAbilityStates, precept_RoleSingle.AbilitiesFor(pawn));
                     }
                 }
             }
@@ -1254,6 +1686,11 @@ namespace PawnSnapshot
             {
                 pawn.royalty.factionPermits = factionPermits.CopyList();
             }
+
+            pawn.royalty.highestTitles = highestTitles.CopyDict();
+            pawn.royalty.lastDecreeTicks = lastDecreeTicks;
+            pawn.royalty.allowRoomRequirements = allowRoomRequirements;
+            pawn.royalty.allowApparelRequirements = allowApparelRequirements;
         }
 
         public static bool IsNaturalAbility(Pawn pawn, Def def)
@@ -1347,9 +1784,15 @@ namespace PawnSnapshot
             Scribe_References.Look(ref foodPolicy, "foodPolicy", false);
             Scribe_References.Look(ref drugPolicy, "drugPolicy", false);
             Scribe_References.Look(ref readingPolicy, "readingPolicy", false);
+            Scribe_Collections.Look(ref inventoryStock, "inventoryStock", LookMode.Def, LookMode.Deep, ref inventoryStockKeys, ref inventoryStockValues);
 
             Scribe_Collections.Look(ref times, "times", LookMode.Def);
             Scribe_Collections.Look(ref thoughts, "thoughts", LookMode.Deep);
+            Scribe_Deep.Look(ref inspiration, "inspiration");
+            Scribe_Deep.Look(ref joyTolerances, "joyTolerances");
+            Scribe_Values.Look(ref lastHumanMeatIngestedTick, "lastHumanMeatIngestedTick", -99999);
+            Scribe_Values.Look(ref guiltyTicksLeft, "guiltyTicksLeft");
+            Scribe_Collections.Look(ref autoFeeders, "autoFeeders", LookMode.Reference, LookMode.Value, ref autoFeederKeys, ref autoFeederValues);
             Scribe_References.Look(ref faction, "faction");
             Scribe_Values.Look(ref isFactionLeader, "isFactionLeader", false, false);
 
@@ -1357,6 +1800,7 @@ namespace PawnSnapshot
             Scribe_Defs.Look(ref childhood, "childhood");
             Scribe_Defs.Look(ref adulthood, "adulthood");
             Scribe_Values.Look(ref title, "title", null, false);
+            Scribe_Values.Look(ref birthLastName, "birthLastName");
             Scribe_Defs.Look(ref originalXenotypeDef, "originalXenotypeDef");
             Scribe_Values.Look(ref originalXenotypeName, "originalXenotypeName");
             Scribe_Defs.Look(ref headType, "headType");
@@ -1380,12 +1824,17 @@ namespace PawnSnapshot
             Scribe_References.Look(ref relativeInvolvedInRescueQuest, "relativeInvolvedInRescueQuest");
             Scribe_Values.Look(ref nextMarriageNameChange, "nextMarriageNameChange");
             Scribe_Values.Look(ref hidePawnRelations, "hidePawnRelations");
+            Scribe_Values.Look(ref romanceEnableTick, "romanceEnableTick", -1);
+            Scribe_Collections.Look(ref virtualRelations, "virtualRelations", LookMode.Deep);
+            Scribe_Collections.Look(ref pregnancyApproaches, "pregnancyApproaches", LookMode.Reference, LookMode.Value, ref pregnancyApproachKeys, ref pregnancyApproachValues);
+            Scribe_Collections.Look(ref vefPregnancyApproaches, "vefPregnancyApproaches", LookMode.Reference, LookMode.Def, ref vefPregnancyApproachKeys, ref vefPregnancyApproachValues);
             Scribe_Collections.Look(ref relatedPawns, "relatedPawns", LookMode.Reference);
 			Scribe_Collections.Look(ref otherPawnSocialMemories, "otherPawnSocialMemories", LookMode.Deep);
             Scribe_Collections.Look(ref priorities, "priorities", LookMode.Def, LookMode.Value);
             Scribe_Values.Look(ref guestStatusInt, "guestStatusInt");
             Scribe_Defs.Look(ref interactionMode, "interactionMode");
             Scribe_Defs.Look(ref slaveInteractionMode, "slaveInteractionMode");
+            Scribe_Collections.Look(ref enabledNonExclusiveInteractions, "enabledNonExclusiveInteractions", LookMode.Def);
             Scribe_References.Look(ref hostFactionInt, "hostFactionInt");
             Scribe_References.Look(ref slaveFactionInt, "slaveFactionInt");
             Scribe_Values.Look(ref joinStatus, "joinStatus");
@@ -1417,20 +1866,29 @@ namespace PawnSnapshot
                 Scribe_Collections.Look(ref bondedThings, "bondedThings", LookMode.Reference);
                 Scribe_Collections.Look(ref royalTitles, "royalTitles", LookMode.Deep);
                 Scribe_Collections.Look(ref factionPermits, "permits", LookMode.Deep);
+                Scribe_Collections.Look(ref highestTitles, "highestTitles", LookMode.Reference, LookMode.Def, ref highestTitleKeys, ref highestTitleValues);
+                Scribe_Values.Look(ref lastDecreeTicks, "lastDecreeTicks", -999999);
+                Scribe_Values.Look(ref allowRoomRequirements, "allowRoomRequirements", true);
+                Scribe_Values.Look(ref allowApparelRequirements, "allowApparelRequirements", true);
             }
             if (ModsConfig.IdeologyActive)
             {
                 Scribe_References.Look(ref ideo, "ideo");
                 Scribe_Collections.Look(ref previousIdeos, "previousIdeos", LookMode.Reference);
                 Scribe_Defs.Look(ref favoriteColor, "favoriteColor");
+                Scribe_Defs.Look(ref faceTattoo, "faceTattoo");
+                Scribe_Defs.Look(ref bodyTattoo, "bodyTattoo");
                 Scribe_Values.Look(ref joinTick, "joinTick");
                 Scribe_Values.Look(ref certainty, "certainty");
+                Scribe_Collections.Look(ref babyIdeoExposure, "babyIdeoExposure", LookMode.Deep);
+                Scribe_Collections.Look(ref roleAbilityStates, "roleAbilityStates", LookMode.Def, LookMode.Deep, ref roleAbilityStateKeys, ref roleAbilityStateValues);
                 Scribe_References.Look(ref precept_RoleSingle, "precept_RoleSingle");
                 Scribe_References.Look(ref precept_RoleMulti, "precept_RoleMulti");
             }
             if (ModsConfig.AnomalyActive)
             {
                 Scribe_Deep.Look(ref creepJoinerData, "creepJoinerData");
+                Scribe_Values.Look(ref everLostEgo, "everLostEgo");
             }
             if (ModsConfig.BiotechActive)
             {
@@ -1440,6 +1898,8 @@ namespace PawnSnapshot
             Scribe_Values.Look(ref psylinkLevel, "psylinkLevel");
             Scribe_Collections.Look(ref abilities, "abilities", LookMode.Def);
             Scribe_Collections.Look(ref VEAbilities, "VEAbilities", LookMode.Def);
+            Scribe_Collections.Look(ref abilityStates, "abilityStates", LookMode.Def, LookMode.Deep, ref abilityStateKeys, ref abilityStateValues);
+            Scribe_Collections.Look(ref VEAbilityStates, "VEAbilityStates", LookMode.Def, LookMode.Deep, ref VEAbilityStateKeys, ref VEAbilityStateValues);
             Scribe_Deep.Look(ref VPE_PsycastAbilityImplant, "VPE_PsycastAbilityImplant");
 
             Scribe_Values.Look(ref currentEntropy, "currentEntropy");
@@ -1458,14 +1918,28 @@ namespace PawnSnapshot
                 relations.CleanupList();
                 otherPawnRelations.CleanupDict();
                 relatedPawns.CleanupList();
+                virtualRelations?.RemoveAll(static x => x.record == null);
+                pregnancyApproaches.CleanupDict();
+                autoFeeders.CleanupDict();
+                vefPregnancyApproaches.CleanupDict();
+                inventoryStock?.RemoveAll(static x => x.Key == null || x.Value?.thingDef == null);
 				otherPawnSocialMemories?.RemoveAll(x => x?.holder is null || x.memory?.def is null);
                 skills.CleanupList();
                 royalTitles.CleanupList();
                 bondedThings.CleanupList();
                 factionPermits.CleanupList();
+                highestTitles.CleanupDict();
+                enabledNonExclusiveInteractions.CleanupList();
                 abilities.CleanupList();
                 VEAbilities.CleanupList();
                 previousIdeos.CleanupList();
+                babyIdeoExposure?.RemoveAll(static x => x?.ideo == null);
+                abilityStates.CleanupDict();
+                roleAbilityStates.CleanupDict();
+                VEAbilityStates.CleanupDict();
+                // Its def came from a mod that was removed.
+                if (inspiration != null && inspiration.def == null)
+                    inspiration = null;
                 priorities.CleanupDict();
                 favor.CleanupDict();
                 heirs.CleanupDict();
@@ -1483,8 +1957,29 @@ namespace PawnSnapshot
         protected List<Faction> favorKeys = new List<Faction>();
         protected List<int> favorValues = new List<int>();
 
+        protected List<Faction> highestTitleKeys;
+        protected List<RoyalTitleDef> highestTitleValues;
+
         protected List<Faction> heirsKeys = new List<Faction>();
         protected List<Pawn> heirsValues = new List<Pawn>();
+
+        protected List<InventoryStockGroupDef> inventoryStockKeys;
+        protected List<InventoryStockEntry> inventoryStockValues;
+
+        protected List<Pawn> pregnancyApproachKeys;
+        protected List<PregnancyApproach> pregnancyApproachValues;
+
+        protected List<Pawn> vefPregnancyApproachKeys;
+        protected List<PregnancyApproachDef> vefPregnancyApproachValues;
+
+        protected List<AbilityDef> abilityStateKeys;
+        protected List<AbilityState> abilityStateValues;
+
+        protected List<AbilityDef> roleAbilityStateKeys;
+        protected List<AbilityState> roleAbilityStateValues;
+
+        protected List<VEF.Abilities.AbilityDef> VEAbilityStateKeys;
+        protected List<VEAbilityState> VEAbilityStateValues;
 
         protected List<DirectPawnRelation> relationKeys = new List<DirectPawnRelation>();
         protected List<Pawn> pawnValues = new List<Pawn>();

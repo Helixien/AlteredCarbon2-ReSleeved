@@ -111,6 +111,7 @@ namespace AlteredCarbon
         public static ThoughtDef AC_ErasedStack;
         public static ResearchProjectDef AC_NeuralDigitalization;
         public static ThingDef AC_NeuralConnector;
+        public static WorkGiverDef AC_EnterNeuralConnector;
 
         public static HediffDef AC_VoiceSynthesizer;
         public static HediffDef AC_MentalFuse;

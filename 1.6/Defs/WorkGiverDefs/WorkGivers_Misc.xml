@@ -105,6 +105,8 @@
 		<defName>AC_EnterNeuralConnector</defName>
 		<label>enter neural connector</label>
 		<giverClass>AlteredCarbon.WorkGiver_EnterNeuralConnector</giverClass>
+		<!-- The neural connector already has its own option for entering -->
+		<directOrderable>false</directOrderable>
 		<verb>enter</verb>
 		<gerund>entering</gerund>
 		<workType>BasicWorker</workType>
@@ -125,8 +127,8 @@
 		<label>carry to neural connector</label>
 		<giverClass>AlteredCarbon.WorkGiver_CarryToNeuralConnector</giverClass>
 		<workType>Hauling</workType>
-		<verb>carry</verb>
-		<gerund>carrying</gerund>
+		<verb>carry someone to</verb>
+		<gerund>carrying someone to</gerund>
 		<priorityInType>90</priorityInType>
 		<requiredCapacities>
 			<li>Manipulation</li>

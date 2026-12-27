@@ -21,34 +21,20 @@ namespace AlteredCarbon
                 var things = Things;
                 foreach (NeuralStack neuralStack in Things.OfType<NeuralStack>())
                 {
-                    if (neuralStack.Needlecasting)
+                    yield return new FloatMenuOption(GetLabel(neuralStack, neuralStack.NeuralData.PawnNameColored), delegate ()
                     {
-                        yield return new FloatMenuOption(neuralStack.NeuralData.PawnNameColored + ": " + "AC.CannotModifyWhileNeedlecasting".Translate(info.recipe.label.ToLower()), null, iconThing: neuralStack, iconColor: Color.white);
-                    }
-                    else
-                    {
-                        yield return new FloatMenuOption(neuralStack.NeuralData.PawnNameColored, delegate ()
-                        {
-                            info.action(neuralStack);
-                            Find.Targeter.StopTargeting();
-                        }, iconThing: neuralStack, iconColor: Color.white);
-                    }
+                        info.action(neuralStack);
+                        Find.Targeter.StopTargeting();
+                    }, iconThing: neuralStack, iconColor: Color.white);
                 }
 
                 foreach (Pawn pawn in Things.OfType<Pawn>())
                 {
-                    if (pawn.HasNeuralStack(out var hediff_NeuralStack) && hediff_NeuralStack.Needlecasting)
+                    yield return new FloatMenuOption(GetLabel(pawn, pawn.NameShortColored), delegate ()
                     {
-                        yield return new FloatMenuOption(pawn.NameShortColored + ": " + "AC.CannotModifyWhileNeedlecasting".Translate(info.recipe.label.ToLower()), null, iconThing: pawn, iconColor: Color.white);
-                    }
-                    else
-                    {
-                        yield return new FloatMenuOption(pawn.NameShortColored, delegate ()
-                        {
-                            info.action(pawn);
-                            Find.Targeter.StopTargeting();
-                        }, iconThing: pawn, iconColor: Color.white);
-                    }
+                        info.action(pawn);
+                        Find.Targeter.StopTargeting();
+                    }, iconThing: pawn, iconColor: Color.white);
                 }
             }
         }
@@ -93,6 +79,19 @@ namespace AlteredCarbon
                 things.RemoveWhere(x => x.Destroyed || x.ParentHolder is Thing t && t.Faction != source.Faction || x.PositionHeld.Fogged(x.MapHeld));
                 return things;
             }
+        }
+
+        // A sleeve that's being needlecast into stands for the needlecasting stack or its pawn.
+        protected override Thing GetTarget(Thing clicked)
+        {
+            var source = (clicked as Pawn)?.GetRemoteStack()?.Source;
+            return source?.ThingHolder ?? clicked;
+        }
+
+        // The bill can still be added during a needlecast, but the work only starts once it ends.
+        private static string GetLabel(Thing thing, string name)
+        {
+            return thing.IsNeedlecasting() ? name + " (" + "AC.Needlecasting".Translate() + ")" : name;
         }
 
         private bool StackValidator(NeuralStack x)

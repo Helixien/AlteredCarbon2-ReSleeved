@@ -14,6 +14,10 @@ namespace AlteredCarbon
         public Hediff_NeuralStack sourceHediff;
         public NeuralStack sourceStack;
         private bool wasEmptySleeve;
+        // Set if the mind of a stack item has a role that the sleeve couldn't take over, or already had itself.
+        public bool roleWithheld;
+        // Roles the sleeve already had when the needlecast started.
+        public List<Precept_Role> sleeveRoles;
         public RJWHeroStatus rjwHeroStatus;
         public INeedlecastable Source
         {
@@ -166,6 +170,8 @@ namespace AlteredCarbon
             Scribe_References.Look(ref sourceHediff, "sourceHediff");
             Scribe_References.Look(ref sourceStack, "sourceStack");
             Scribe_Values.Look(ref wasEmptySleeve, "wasEmptySleeve");
+            Scribe_Values.Look(ref roleWithheld, "roleWithheld");
+            Scribe_Collections.Look(ref sleeveRoles, "sleeveRoles", LookMode.Reference);
             Scribe_Deep.Look(ref rjwHeroStatus, "rjwHeroStatus");
             Scribe_Deep.Look(ref pawnOwnership, "pawnOwnership", pawn);
             if (Source is Hediff_NeuralStack stack)
@@ -209,6 +215,7 @@ namespace AlteredCarbon
             originalPawnData.CopyFromPawn(pawn, needlecastable.NeuralData.sourceStack);
             originalPawnData.hostPawn = null;
             AC_Utils.DebugMessage("Done copying remote pawn");
+            sleeveRoles = GetAssignedRoles();
             pawnOwnership = pawn.ownership.Clone();
             pawn.ownership.UnclaimAll();
 
@@ -232,6 +239,10 @@ namespace AlteredCarbon
 			{
 				AlteredCarbonManager.Instance.suppressBodyChangeRegistration = false;
 			}
+            // An implanted stack's own body keeps the role during the needlecast, so this only matters for stack items.
+            var sourceData = sourceStack?.NeuralData;
+            var role = (Precept_Role)sourceData?.precept_RoleSingle ?? sourceData?.precept_RoleMulti;
+            roleWithheld = role != null && (sleeveRoles.Contains(role) || role.IsAssigned(pawn) is false);
             AC_Utils.DebugMessage("Done overwriting remote pawn");
 
             Recipe_InstallNeuralStack.ApplyThoughts(pawn, needlePawnData);
@@ -281,7 +292,7 @@ namespace AlteredCarbon
 			AlteredCarbonManager.Instance.suppressBodyChangeRegistration = true;
 			try
 			{
-				UpdateSourcePawn(changeGlobalData: true);
+				UpdateSourcePawn(needlecastEnding: true);
 				originalPawnData.OverwritePawn(pawn);
 			}
 			finally
@@ -312,6 +323,7 @@ namespace AlteredCarbon
             }
 
             originalPawnData = null;
+            sleeveRoles = null;
             if (wasEmptySleeve)
             {
                 pawn.MakeEmptySleeve();
@@ -321,6 +333,8 @@ namespace AlteredCarbon
                 pawn.health.AddHediff(AC_DefOf.AC_NeedlecastingSickness);
             }
             HediffSet_DirtyCache_Patch.looking = false;
+            // A waiting edit would otherwise undo everything that happened during the needlecast.
+            source.NeuralData.RefreshEditedData();
         }
 
         public void GiveNeedlecastEndingMessage(ConnectStatus connectStatus)
@@ -380,7 +394,7 @@ namespace AlteredCarbon
                     }
                     else
                     {
-                        UpdateSourcePawn(changeGlobalData: false);
+                        UpdateSourcePawn(needlecastEnding: false);
                     }
                 }
             }
@@ -399,18 +413,70 @@ namespace AlteredCarbon
             return null;
         }
 
-        private void UpdateSourcePawn(bool changeGlobalData)
+        private void UpdateSourcePawn(bool needlecastEnding)
         {
             var source = Source;
             if (source is Hediff_NeuralStack hediff)
             {
                 hediff.NeuralData.CopyFromPawn(pawn, hediff.SourceStack);
-                hediff.NeuralData.OverwritePawn(hediff.pawn, changeGlobalData: changeGlobalData);
+                // Before restoring the source pawn, which can't take over a single role while the sleeve still has it.
+                if (needlecastEnding)
+                {
+                    RemoveGainedRoles();
+                }
+                hediff.NeuralData.OverwritePawn(hediff.pawn, changeGlobalData: needlecastEnding);
             }
             else if (source is NeuralStack stack)
             {
                 stack.NeuralData.CopyFromPawn(pawn, stack.def);
+                if (needlecastEnding)
+                {
+                    RemoveGainedRoles();
+                }
             }
+        }
+
+        // Roles the sleeve got during the needlecast belong to the needlecasting mind. They're removed directly, since
+        // unassigning them normally would give the pawn a thought about losing the role.
+        private void RemoveGainedRoles()
+        {
+            // Not stored for needlecasts started before the roles were tracked.
+            if (sleeveRoles == null)
+            {
+                return;
+            }
+            var gainedRoles = GetAssignedRoles().Where(x => sleeveRoles.Contains(x) is false).ToList();
+            if (gainedRoles.Count == 0)
+            {
+                return;
+            }
+            foreach (var role in gainedRoles)
+            {
+                if (role is Precept_RoleSingle single)
+                {
+                    single.chosenPawn = new IdeoRoleInstance(single);
+                }
+                else if (role is Precept_RoleMulti multi)
+                {
+                    multi.chosenPawns.RemoveAll(x => x.pawn == pawn);
+                }
+                // The same as in vanilla when the leader role is unassigned. If the sleeve's own mind was the leader,
+                // restoring it makes it the leader again.
+                if (role.def.leaderRole && Faction.OfPlayer.leader == pawn)
+                {
+                    Faction.OfPlayer.leader = null;
+                }
+            }
+            pawn.abilities?.Notify_TemporaryAbilitiesChanged();
+            pawn.Notify_DisabledWorkTypesChanged();
+            pawn.apparel?.Notify_RoleChanged();
+        }
+
+        // Checks every ideoligion, since the needlecasting mind can follow a different one than the sleeve.
+        private List<Precept_Role> GetAssignedRoles()
+        {
+            return Find.IdeoManager.IdeosListForReading.SelectMany(static x => x.RolesListForReading)
+                .Where(x => x.IsAssigned(pawn)).ToList();
         }
 
         public override IEnumerable<Gizmo> GetGizmos()

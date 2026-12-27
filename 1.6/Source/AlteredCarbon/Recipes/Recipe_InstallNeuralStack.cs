@@ -142,6 +142,7 @@ namespace AlteredCarbon
                 Find.HistoryEventsManager.RecordEvent(new HistoryEvent(AC_DefOf.AC_InstalledNeuralStack, pawn.Named(HistoryEventArgsNames.Doer)));
             }
             hediff.savedStyle = neuralStack.StyleDef;
+            hediff.skipAbility?.cooldown = neuralStack.SkipCooldown;
         }
 
         public static bool TryAffectGoodwillWith(Faction inst, Faction other, int goodwillChange, bool canSendMessage = true, bool canSendHostilityLetter = true, HistoryEventDef reason = null, GlobalTargetInfo? lookTarget = null)
@@ -266,7 +267,20 @@ namespace AlteredCarbon
 
         public static void ApplyStackDegradation(Pawn pawn, Hediff_NeuralStack hediff)
         {
-            if (AC_Utils.editStacksSettings.enableStackDegradation && hediff.NeuralData.stackDegradation > 0)
+            if (AC_Utils.editStacksSettings.enableStackDegradation is false)
+            {
+                return;
+            }
+            if (hediff.NeuralData.stackDegradation <= 0)
+            {
+                // Left by the stack that was in this body before, if it was replaced instead of extracted.
+                var leftoverHediff = pawn.GetHediff(AC_DefOf.AC_StackDegradation);
+                if (leftoverHediff != null)
+                {
+                    pawn.health.RemoveHediff(leftoverHediff);
+                }
+            }
+            else
             {
                 var stackDegradationHediff = pawn.GetHediff(AC_DefOf.AC_StackDegradation) as Hediff_StackDegradation;
                 if (stackDegradationHediff is null)
