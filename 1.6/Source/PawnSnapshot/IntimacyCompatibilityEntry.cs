@@ -7,10 +7,8 @@ namespace PawnSnapshot
     public sealed class IntimacyCompatibilityEntry : ModCompatibilityEntry
     {
         private static NeedDef Intimacy => DefDatabase<NeedDef>.GetNamedSilentFail("SEX_Intimacy");
-        private static InventoryStockGroupDef Contraceptives => DefDatabase<InventoryStockGroupDef>.GetNamedSilentFail("SEX_Contraceptives");
         private float level = -1f;
         private int canLovinTick = -1;
-        private int contraceptiveCount = -1;
         public bool HasLevel => level >= 0f;
         public List<Rejection> rejections;
 
@@ -38,10 +36,6 @@ namespace PawnSnapshot
                 return;
 
             canLovinTick = pawn.mindState?.canLovinTick > Find.TickManager.TicksGame ? pawn.mindState.canLovinTick : -1;
-            if (pawn.inventoryStock is { } stock && Contraceptives is { } group)
-            {
-                contraceptiveCount = stock.stockEntries.TryGetValue(group, out var item) && item?.thingDef != null ? item.count : 0;
-            }
             if (Intimacy is NeedDef def && pawn.needs?.TryGetNeed(def) is Need need)
             {
                 level = need.CurLevel;
@@ -62,13 +56,6 @@ namespace PawnSnapshot
                 return;
 
             RestoreCooldown(pawn);
-            if (contraceptiveCount >= 0 && pawn.inventoryStock is { } stock && Contraceptives is { } group
-                && (contraceptiveCount > 0 || stock.stockEntries.ContainsKey(group)))
-            {
-                if (contraceptiveCount > 0)
-                    stock.SetThingForGroup(group, group.DefaultThingDef);
-                stock.SetCountForGroup(group, contraceptiveCount);
-            }
             if (HasLevel)
                 RestoreLevel(pawn);
         }
@@ -103,7 +90,6 @@ namespace PawnSnapshot
             var source = (IntimacyCompatibilityEntry)other;
             level = source.level;
             canLovinTick = source.canLovinTick;
-            contraceptiveCount = source.contraceptiveCount;
             rejections = source.rejections?.ConvertAll(r => new Rejection
             {
                 partner = r.partner,
@@ -121,8 +107,6 @@ namespace PawnSnapshot
             }
             if (!HasLevel)
                 level = source.level;
-            if (contraceptiveCount < 0)
-                contraceptiveCount = source.contraceptiveCount;
         }
 
         public override void RemoveStaleReferences()
@@ -135,7 +119,6 @@ namespace PawnSnapshot
             base.ExposeData();
             Scribe_Values.Look(ref level, "level", -1f);
             Scribe_Values.Look(ref canLovinTick, "canLovinTick", -1);
-            Scribe_Values.Look(ref contraceptiveCount, "contraceptiveCount", -1);
             Scribe_Collections.Look(ref rejections, "rejections", LookMode.Deep);
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
                 RemoveStaleReferences();
