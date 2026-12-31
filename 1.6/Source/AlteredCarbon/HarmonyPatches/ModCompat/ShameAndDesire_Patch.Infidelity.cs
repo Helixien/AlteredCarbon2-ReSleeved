@@ -51,7 +51,7 @@ namespace AlteredCarbon
                 }
                 catch (Exception ex)
                 {
-                    Log.WarningOnce("[Altered Carbon] Could not interrupt Shame & Desire pacts: " + ex, 5402173);
+                    Log.WarningOnce("[Altered Carbon] Could not interrupt Shame & Desire pacts: " + ex, 5402175);
                 }
             }
         }

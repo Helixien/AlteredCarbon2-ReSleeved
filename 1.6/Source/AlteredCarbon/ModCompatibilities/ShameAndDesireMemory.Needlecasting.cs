@@ -242,7 +242,7 @@ namespace AlteredCarbon
                 }
                 catch (Exception ex)
                 {
-                    Log.WarningOnce("[Altered Carbon] Could not index simultaneous Shame & Desire memories: " + ex, 5402170);
+                    Log.WarningOnce("[Altered Carbon] Could not index simultaneous Shame & Desire memories: " + ex, 5402176);
                 }
             }
 

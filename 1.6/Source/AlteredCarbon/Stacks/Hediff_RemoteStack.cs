@@ -18,7 +18,6 @@ namespace AlteredCarbon
         public bool roleWithheld;
         // Roles the sleeve already had when the needlecast started.
         public List<Precept_Role> sleeveRoles;
-        public RJWHeroStatus rjwHeroStatus;
         public INeedlecastable Source
         {
             get
@@ -172,12 +171,8 @@ namespace AlteredCarbon
             Scribe_Values.Look(ref wasEmptySleeve, "wasEmptySleeve");
             Scribe_Values.Look(ref roleWithheld, "roleWithheld");
             Scribe_Collections.Look(ref sleeveRoles, "sleeveRoles", LookMode.Reference);
-            Scribe_Deep.Look(ref rjwHeroStatus, "rjwHeroStatus");
-            Scribe_Deep.Look(ref pawnOwnership, "pawnOwnership", pawn);
-            if (Source is Hediff_NeuralStack stack)
-            {
-                Scribe_Deep.Look(ref sourceOwnership, "sourceOwnership", stack.pawn);
-            }
+            Scribe_Deep.Look(ref pawnOwnership, "pawnOwnership");
+            Scribe_Deep.Look(ref sourceOwnership, "sourceOwnership");
         }
 
         public bool Needlecasted => sourceHediff != null || sourceStack != null;
@@ -216,7 +211,7 @@ namespace AlteredCarbon
             originalPawnData.hostPawn = null;
             AC_Utils.DebugMessage("Done copying remote pawn");
             sleeveRoles = GetAssignedRoles();
-            pawnOwnership = pawn.ownership.Clone();
+            pawnOwnership = new StoredOwnership(pawn.ownership);
             pawn.ownership.UnclaimAll();
 
             if (needlecastable is Hediff_NeuralStack source)
@@ -250,39 +245,17 @@ namespace AlteredCarbon
 
             if (needlecastable is Hediff_NeuralStack source2)
             {
-                sourceOwnership = source2.Pawn.ownership.Clone();
+                sourceOwnership = new StoredOwnership(source2.Pawn.ownership);
                 source2.Pawn.ownership.UnclaimAll();
-                TransferOwnership(sourceOwnership, pawn.ownership);
+                sourceOwnership.ClaimFor(pawn.ownership);
             }
 
             //pawn.health.hediffSet.DirtyCache();
         }
 
 
-        private Pawn_Ownership pawnOwnership;
-        private Pawn_Ownership sourceOwnership;
-
-        public void TransferOwnership(Pawn_Ownership from, Pawn_Ownership to)
-        {
-            if (from is null || to is null) return;
-
-            if (from.OwnedBed != null)
-            {
-                to.ClaimBedIfNonMedical(from.OwnedBed);
-            }
-            if (from.AssignedThrone != null)
-            {
-                to.ClaimThrone(from.AssignedThrone);
-            }
-            if (from.AssignedMeditationSpot != null)
-            {
-                to.ClaimMeditationSpot(from.AssignedMeditationSpot);
-            }
-            if (from.AssignedDeathrestCasket != null)
-            {
-                to.ClaimDeathrestCasket(from.AssignedDeathrestCasket);
-            }
-        }
+        private StoredOwnership pawnOwnership;
+        private StoredOwnership sourceOwnership;
 
         public void EndNeedlecasting(ConnectStatus connectStatus)
         {
@@ -301,7 +274,7 @@ namespace AlteredCarbon
 			}
             var source = Source;
             pawn.ownership.UnclaimAll();
-            TransferOwnership(pawnOwnership, pawn.ownership);
+            pawnOwnership?.ClaimFor(pawn.ownership);
             pawnOwnership = null;
 
             if (source is Hediff_NeuralStack hediff)
@@ -310,9 +283,10 @@ namespace AlteredCarbon
                 hediff.needleCastingInto = null;
                 hediff.pawn.health.RemoveHediff(coma);
                 hediff.pawn.health.AddHediff(AC_DefOf.AC_NeedlecastingSickness);
+                hediff.NeuralData.RestoreLovinCooldown(hediff.pawn);
                 sourceHediff = null;
                 hediff.pawn.ownership.UnclaimAll();
-                TransferOwnership(sourceOwnership, hediff.pawn.ownership);
+                sourceOwnership?.ClaimFor(hediff.pawn.ownership);
                 sourceOwnership = null;
             }
             else if (source is NeuralStack stack)
@@ -322,6 +296,7 @@ namespace AlteredCarbon
                 stack.NeuralData.hostPawn = null;
             }
 
+            var sleeveData = originalPawnData;
             originalPawnData = null;
             sleeveRoles = null;
             if (wasEmptySleeve)
@@ -331,6 +306,7 @@ namespace AlteredCarbon
             else
             {
                 pawn.health.AddHediff(AC_DefOf.AC_NeedlecastingSickness);
+                sleeveData.RestoreLovinCooldown(pawn);
             }
             HediffSet_DirtyCache_Patch.looking = false;
             // A waiting edit would otherwise undo everything that happened during the needlecast.

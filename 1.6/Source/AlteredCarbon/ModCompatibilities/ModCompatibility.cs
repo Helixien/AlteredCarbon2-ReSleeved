@@ -218,6 +218,7 @@ namespace AlteredCarbon
                     to.health.AddHediff(newPart);
                     var comp2 = newPart.TryGetComp<rjw.HediffComp_SexPart>();
                     comp.CopyFields(comp2);
+                    comp2.parent = (HediffWithComps)newPart;
                 }
             }
         }

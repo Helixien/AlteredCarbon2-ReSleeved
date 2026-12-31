@@ -108,25 +108,6 @@ namespace AlteredCarbon
         }
 
         [HarmonyPrefix]
-        [HarmonyPatch(typeof(Hediff_RemoteStack), nameof(Hediff_RemoteStack.EndNeedlecasting))]
-        private static void RememberNeedlecastMinds(Hediff_RemoteStack __instance,
-            out (Hediff_NeuralStack caster, NeuralData original) __state)
-        {
-            __state = (__instance.sourceHediff, __instance.originalPawnData);
-        }
-
-        [HarmonyPostfix]
-        [HarmonyPatch(typeof(Hediff_RemoteStack), nameof(Hediff_RemoteStack.EndNeedlecasting))]
-        private static void RestoreNeedlecastCooldowns(Hediff_RemoteStack __instance,
-            (Hediff_NeuralStack caster, NeuralData original) __state)
-        {
-            if (__state.caster != null)
-                Entry(__state.caster.NeuralData)?.RestoreCooldown(__state.caster.pawn);
-            if (__state.original != null && !__instance.pawn.IsEmptySleeve())
-                Entry(__state.original)?.RestoreCooldown(__instance.pawn);
-        }
-
-        [HarmonyPrefix]
         [HarmonyPatch(typeof(Pawn), nameof(Pawn.Kill))]
         private static void CaptureBeforeDeath(Pawn __instance)
         {

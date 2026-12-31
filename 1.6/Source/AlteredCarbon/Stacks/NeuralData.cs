@@ -264,8 +264,6 @@ namespace AlteredCarbon
             this.hostPawn = pawn;
             this.sourceStack = sourceStack ?? AC_DefOf.AC_ActiveNeuralStack;
             CaptureFrom(pawn, copyRaceGenderInfo, AC_DefOf.AC_StackSavingOptions.ignoresTraits);
-            if (pawn.Dead)
-                ApplyRecordedHeroStatus(pawn);
             if (this.sourceStack == AC_DefOf.AC_ActiveArchotechStack && canBackupPsychicStuff)
             {
                 if (pawn.HasPsylink)
@@ -329,6 +327,7 @@ namespace AlteredCarbon
             medicalCareCategory = other.medicalCareCategory;
             selfTend = other.selfTend;
             foodPolicy = other.foodPolicy;
+            allowedBabyFoodTypes = other.allowedBabyFoodTypes?.CopyDict();
             apparelPolicy = other.apparelPolicy;
             if (other.forcedHandler != null)
             {
@@ -344,9 +343,11 @@ namespace AlteredCarbon
             inspiration = isDuplicateOperation ? null : other.inspiration.CopyInspiration();
             joyTolerances = other.joyTolerances.CopyTolerances();
             lastHumanMeatIngestedTick = other.lastHumanMeatIngestedTick;
+            canLovinTick = other.canLovinTick;
             // A copy remembers what the original did, so it's guilty too.
             guiltyTicksLeft = other.guiltyTicksLeft;
             autoFeeders = other.autoFeeders?.CopyDict();
+            autoFedBabies = other.autoFedBabies?.CopyDict();
             faction = other.Faction;
             isFactionLeader = other.isFactionLeader;
             traits = new List<Trait>();
@@ -510,17 +511,8 @@ namespace AlteredCarbon
             OriginalRace = other.OriginalRace;
             OriginalXenotypeDef = other.OriginalXenotypeDef;
             OriginalXenotypeName = other.OriginalXenotypeName;
-        }
-
-        // RJW may already have taken Hero from the dead body, so the status recorded on its stack is used instead.
-        private void ApplyRecordedHeroStatus(Pawn pawn)
-        {
-            var status = RJWHeroStatus.GetRecorded(pawn);
-            if (status == null)
-                return;
-            var entry = ModCompatibilityEntries
-                .OfType<PawnSnapshot.RimJobWorldCompatibilityEntry>().FirstOrDefault();
-            entry?.SetHeroStatus(status.hero, status.heroOwner, status.ironman);
+            if (hostPawn?.Dead == true)
+                CopyLostOnDeath(other);
         }
 
         public static Pawn overwriting;
@@ -562,10 +554,6 @@ namespace AlteredCarbon
             RestoreTo(pawn, options);
             if (changeGlobalData)
             {
-                // A mind restored onto a dead body, e.g. when its sleeve dies while it's needlecasting, has its
-                // restored Hero status recorded before RJW can take it from the corpse.
-                if (pawn.Dead)
-                    RJWHeroStatus.Record(pawn);
                 OverwriteRelationships(pawn);
                 this.hostPawn = pawn;
                 this.pawnID = this.hostPawn.thingIDNumber;

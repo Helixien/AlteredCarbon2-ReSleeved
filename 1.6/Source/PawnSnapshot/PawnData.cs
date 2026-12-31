@@ -23,6 +23,8 @@ namespace PawnSnapshot
         public long ageChronologicalTicks;
         protected List<TimeAssignmentDef> times;
         protected FoodPolicy foodPolicy;
+        // What the pawn may be fed, if it's a baby. Null if vanilla never set it up, which allows everything.
+        protected Dictionary<ThingDef, bool> allowedBabyFoodTypes;
         protected ApparelPolicy apparelPolicy;
         protected OutfitForcedHandler forcedHandler;
         protected DrugPolicy drugPolicy;
@@ -39,12 +41,19 @@ namespace PawnSnapshot
         protected JoyToleranceSet joyTolerances;
         // Used by ideoligions that crave human meat. The default is the same as in Pawn_MindState.
         protected int lastHumanMeatIngestedTick = -99999;
+        // The pawn can't start lovin' before this tick. The default is the same as in Pawn_MindState.
+        protected int canLovinTick = -99999;
         // Doesn't run down while the mind isn't in a body, the same as for a pawn in a cryptosleep casket.
         protected int guiltyTicksLeft;
         // Who may breastfeed the pawn on their own, if it's a baby. Null if the player didn't change any settings.
         protected Dictionary<Pawn, AutofeedMode> autoFeeders;
         private List<Pawn> autoFeederKeys;
         private List<AutofeedMode> autoFeederValues;
+        // The other direction: how the pawn may feed each baby on their own. Babies store this by the caregiver's body.
+        // Null if it was never captured, for example in older saves.
+        protected Dictionary<Pawn, AutofeedMode> autoFedBabies;
+        private List<Pawn> autoFedBabyKeys;
+        private List<AutofeedMode> autoFedBabyValues;
         public List<Trait> traits = new List<Trait>();
         protected List<DirectPawnRelation> relations;
         protected Dictionary<DirectPawnRelation, Pawn> otherPawnRelations;
@@ -209,6 +218,7 @@ namespace PawnSnapshot
                 ageBiologicalTicks = pawn.ageTracker.AgeBiologicalTicks;
             }
             foodPolicy = pawn.foodRestriction?.CurrentFoodPolicy;
+            allowedBabyFoodTypes = pawn.foodRestriction?.allowedBabyFoodTypes?.CopyDict();
             apparelPolicy = pawn.outfits?.curApparelPolicy;
             if (pawn.outfits?.forcedHandler != null)
             {
@@ -221,9 +231,9 @@ namespace PawnSnapshot
             times = pawn.timetable?.times.CopyList();
             thoughts = pawn.needs?.mood?.thoughts?.memories?.Memories.Select(t => t.Clone()).ToList();
             inspiration = pawn.mindState?.inspirationHandler?.CurState.CopyInspiration();
-            lastHumanMeatIngestedTick = pawn.mindState?.lastHumanMeatIngestedTick ?? -99999;
+            CaptureMindState(pawn);
+            autoFedBabies = CaptureAutoFedBabies(pawn);
             guiltyTicksLeft = pawn.guilt?.guiltyTicksLeft ?? 0;
-            autoFeeders = pawn.mindState?.autoFeeders?.Count > 0 ? pawn.mindState.autoFeeders.CopyDict() : null;
             // A mind in a body without the recreation need keeps the tolerances stored before.
             if (pawn.needs?.joy != null)
             {
@@ -577,6 +587,53 @@ namespace PawnSnapshot
             return null;
         }
 
+        // A dead pawn has no mind state, so the values stored before are kept.
+        private void CaptureMindState(Pawn pawn)
+        {
+            var mindState = pawn.mindState;
+            if (mindState == null)
+                return;
+
+            lastHumanMeatIngestedTick = mindState.lastHumanMeatIngestedTick;
+            canLovinTick = mindState.canLovinTick;
+            autoFeeders = mindState.autoFeeders?.Count > 0 ? mindState.autoFeeders.CopyDict() : null;
+        }
+
+        // Updates only the values that can't be read from the corpse anymore. Call it right before the pawn dies, so a
+        // snapshot updated from the corpse later still has them.
+        public void CaptureLostOnDeath(Pawn pawn)
+        {
+            if (pawn.Dead)
+                return;
+
+            CaptureMindState(pawn);
+            foreach (var modEntry in ModCompatibilityEntries)
+            {
+                modEntry.CaptureLostOnDeath(pawn);
+            }
+        }
+
+        // Takes the values stored by CaptureLostOnDeath from another snapshot of the same mind.
+        public void CopyLostOnDeath(PawnData other)
+        {
+            lastHumanMeatIngestedTick = other.lastHumanMeatIngestedTick;
+            canLovinTick = other.canLovinTick;
+            autoFeeders = other.autoFeeders?.CopyDict();
+            var otherEntries = other.ModCompatibilityEntries;
+            foreach (var modEntry in ModCompatibilityEntries)
+            {
+                var otherEntry = otherEntries.Find(x => x.modIdentifier == modEntry.modIdentifier);
+                if (otherEntry != null)
+                    modEntry.CopyLostOnDeath(otherEntry);
+            }
+        }
+
+        // Being downed resets the cooldown, so call this again after adding a hediff that downs the restored pawn.
+        public void RestoreLovinCooldown(Pawn pawn)
+        {
+            pawn.mindState?.canLovinTick = canLovinTick;
+        }
+
         public void RestoreTo(Pawn pawn, PawnRestoreOptions options)
         {
             options.ResolveCurrentPawn = ResolveCurrentPawn;
@@ -631,8 +688,12 @@ namespace PawnSnapshot
             RestoreInspiration(pawn, options);
             RestoreJoyTolerances(pawn);
             RestoreAutoFeeders(pawn);
+            if (options.ChangeGlobalState && !options.IsDummyRestoration)
+                RestoreAutoFedBabies(pawn);
             if (options.RestoreGuilt && pawn.guilt != null)
                 pawn.guilt.guiltyTicksLeft = guiltyTicksLeft;
+            // Not set along with the new mind state, since being downed by a restored trait or hediff would reset it.
+            RestoreLovinCooldown(pawn);
 
             foreach (var modEntry in ModCompatibilityEntries)
             {
@@ -835,6 +896,42 @@ namespace PawnSnapshot
                 var feeder = ResolveCurrentPawn(autoFeeder.Key);
                 if (feeder != null && feeder != pawn)
                     pawn.mindState.autoFeeders[feeder] = autoFeeder.Value;
+            }
+        }
+
+        private static Dictionary<Pawn, AutofeedMode> CaptureAutoFedBabies(Pawn pawn)
+        {
+            if (!ModsConfig.BiotechActive)
+                return null;
+
+            var result = new Dictionary<Pawn, AutofeedMode>();
+            foreach (var baby in PawnsFinder.All_AliveOrDead)
+            {
+                // Dead pawns have no mind state.
+                if (baby.mindState != null && baby.DevelopmentalStage.Baby()
+                    && baby.mindState.autoFeeders.TryGetValue(pawn, out var mode))
+                {
+                    result[baby] = mode;
+                }
+            }
+            return result;
+        }
+
+        private void RestoreAutoFedBabies(Pawn pawn)
+        {
+            if (autoFedBabies is null)
+                return;
+
+            // The settings left for this body belong to its previous mind.
+            foreach (var other in PawnsFinder.All_AliveOrDead)
+            {
+                other.mindState?.autoFeeders.Remove(pawn);
+            }
+            foreach (var (storedBaby, mode) in autoFedBabies)
+            {
+                var baby = ResolveCurrentPawn(storedBaby);
+                if (baby?.mindState != null && baby != pawn && baby.DevelopmentalStage.Baby())
+                    baby.mindState.autoFeeders[pawn] = mode;
             }
         }
 
@@ -1185,6 +1282,7 @@ namespace PawnSnapshot
             thoughts?.RemoveAll(thought => thought?.otherPawn != null && thought.otherPawn.Discarded);
             pregnancyApproaches?.RemoveAll(static x => x.Key == null || x.Key.Discarded);
             autoFeeders?.RemoveAll(static x => x.Key == null || x.Key.Discarded);
+            autoFedBabies?.RemoveAll(static x => x.Key == null || x.Key.Discarded);
             vefPregnancyApproaches?.RemoveAll(static x => x.Key == null || x.Key.Discarded);
             relatedPawns?.RemoveAll(static x => x == null || x.Discarded);
             heirs?.RemoveAll(static x => x.Key == null || x.Value is { Discarded: true });
@@ -1248,6 +1346,7 @@ namespace PawnSnapshot
             pawn.playerSettings.selfTend = selfTend;
             pawn.foodRestriction = new Pawn_FoodRestrictionTracker(pawn);
             pawn.foodRestriction.CurrentFoodPolicy = foodPolicy;
+            pawn.foodRestriction.allowedBabyFoodTypes = allowedBabyFoodTypes?.CopyDict();
             pawn.outfits = new Pawn_OutfitTracker(pawn);
             pawn.outfits.curApparelPolicy = apparelPolicy;
             if (forcedHandler != null)
@@ -1782,6 +1881,7 @@ namespace PawnSnapshot
             Scribe_References.Look(ref apparelPolicy, "outfit", false);
             Scribe_Deep.Look(ref forcedHandler, "forcedHandler");
             Scribe_References.Look(ref foodPolicy, "foodPolicy", false);
+            Scribe_Collections.Look(ref allowedBabyFoodTypes, "allowedBabyFoodTypes", LookMode.Def, LookMode.Value);
             Scribe_References.Look(ref drugPolicy, "drugPolicy", false);
             Scribe_References.Look(ref readingPolicy, "readingPolicy", false);
             Scribe_Collections.Look(ref inventoryStock, "inventoryStock", LookMode.Def, LookMode.Deep, ref inventoryStockKeys, ref inventoryStockValues);
@@ -1791,8 +1891,10 @@ namespace PawnSnapshot
             Scribe_Deep.Look(ref inspiration, "inspiration");
             Scribe_Deep.Look(ref joyTolerances, "joyTolerances");
             Scribe_Values.Look(ref lastHumanMeatIngestedTick, "lastHumanMeatIngestedTick", -99999);
+            Scribe_Values.Look(ref canLovinTick, "canLovinTick", -99999);
             Scribe_Values.Look(ref guiltyTicksLeft, "guiltyTicksLeft");
             Scribe_Collections.Look(ref autoFeeders, "autoFeeders", LookMode.Reference, LookMode.Value, ref autoFeederKeys, ref autoFeederValues);
+            Scribe_Collections.Look(ref autoFedBabies, "autoFedBabies", LookMode.Reference, LookMode.Value, ref autoFedBabyKeys, ref autoFedBabyValues);
             Scribe_References.Look(ref faction, "faction");
             Scribe_Values.Look(ref isFactionLeader, "isFactionLeader", false, false);
 
@@ -1921,6 +2023,8 @@ namespace PawnSnapshot
                 virtualRelations?.RemoveAll(static x => x.record == null);
                 pregnancyApproaches.CleanupDict();
                 autoFeeders.CleanupDict();
+                autoFedBabies.CleanupDict();
+                allowedBabyFoodTypes?.RemoveAll(static x => x.Key == null);
                 vefPregnancyApproaches.CleanupDict();
                 inventoryStock?.RemoveAll(static x => x.Key == null || x.Value?.thingDef == null);
 				otherPawnSocialMemories?.RemoveAll(x => x?.holder is null || x.memory?.def is null);

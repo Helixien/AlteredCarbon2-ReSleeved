@@ -31,7 +31,6 @@ namespace AlteredCarbon
     public class Hediff_NeuralStack : Hediff_Implant, IStackHolder, INeedlecastable
     {
         public Ability_ArchotechStackSkip skipAbility;
-        public RJWHeroStatus rjwHeroStatus;
         public ThingDef SourceStack
         {
             get
@@ -238,6 +237,24 @@ namespace AlteredCarbon
             base.Notify_PawnKilled();
         }
 
+        // Stores what the mind would lose with the body, which is about to die.
+        public void CaptureLostOnDeath()
+        {
+            if (Needlecasting)
+            {
+                NeuralData.CaptureLostOnDeath(needleCastingInto.pawn);
+            }
+            // The body is controlled by another mind, and this stack's own mind is stored until the needlecast ends.
+            else if (pawn.HasRemoteStack(out var remoteStack) && remoteStack.Needlecasted && remoteStack.originalPawnData != null)
+            {
+                NeuralData.CopyLostOnDeath(remoteStack.originalPawnData);
+            }
+            else
+            {
+                NeuralData.CaptureLostOnDeath(pawn);
+            }
+        }
+
         public bool preventKill;
         public override void PostRemoved()
         {
@@ -250,6 +267,8 @@ namespace AlteredCarbon
 
             if (!preventKill && !this.pawn.Dead)
             {
+                // The stack is no longer on the pawn, so the patch on Pawn.Kill doesn't find it.
+                CaptureLostOnDeath();
                 this.pawn.Kill(null);
             }
 
@@ -412,7 +431,6 @@ namespace AlteredCarbon
             Scribe_Deep.Look(ref skipAbility, "skipAbility");
             Scribe_References.Look(ref needleCastingInto, "needleCastingInto");
             Scribe_Defs.Look(ref savedStyle, "savedStyle");
-            Scribe_Deep.Look(ref rjwHeroStatus, "rjwHeroStatus");
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
             {
                 CreateSkipAbilityIfMissing();

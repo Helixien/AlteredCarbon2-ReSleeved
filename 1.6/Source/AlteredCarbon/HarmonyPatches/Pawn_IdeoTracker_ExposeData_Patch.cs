@@ -1,5 +1,6 @@
 ﻿using HarmonyLib;
 using RimWorld;
+using Verse;
 
 namespace AlteredCarbon
 {
@@ -10,7 +11,9 @@ namespace AlteredCarbon
         {
             if (__instance.pawn.IsEmptySleeve())
             {
-                __instance.ideo = new Ideo();
+                // Empty sleeves have no ideoligion. The placeholder stops the game from assigning a fallback one after
+                // loading. It must not be there when saving, since the save would then reference a missing ideoligion.
+                __instance.ideo = Scribe.mode == LoadSaveMode.PostLoadInit ? new Ideo() : null;
             }
         }
         public static void Postfix(Pawn_IdeoTracker __instance)

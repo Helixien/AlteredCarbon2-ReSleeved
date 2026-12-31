@@ -627,6 +627,8 @@ namespace AlteredCarbon
                     var newHediff = hediff.Clone();
                     newHediff.loadID = Find.UniqueIDsManager.GetNextHediffID();
                     newHediff.pawn = dest;
+                    if (newHediff is HediffWithComps withComps)
+                        CloneComps(withComps);
                     dest.health.hediffSet.hediffs.Add(newHediff);
                 }
             }
@@ -676,6 +678,42 @@ namespace AlteredCarbon
             {
                 ModCompatibility.CopyFacialFeatures(source, dest);
             }
+        }
+
+        // A cloned hediff still has the original's comps, so it needs its own copies. Anything they cached from the
+        // original's body is cleared, and the comps look it up again when it's needed.
+        private static void CloneComps(HediffWithComps hediff)
+        {
+            hediff.comps = hediff.comps?.ConvertAll(comp =>
+            {
+                var copy = comp.Clone();
+                copy.parent = hediff;
+                switch (copy)
+                {
+                    case HediffComp_VerbGiver verbGiver:
+                        verbGiver.verbTracker = new VerbTracker(verbGiver);
+                        break;
+                    case HediffComp_ChangeNeed changeNeed:
+                        changeNeed.needCached = null;
+                        break;
+                    case HediffComp_SeverityFromHemogen hemogen:
+                        hemogen.cachedHemogenGene = null;
+                        break;
+                    case HediffComp_Invisibility invisibility:
+                        invisibility.platformTarget = null;
+                        break;
+                    case HediffComp_AttachPoints attachPoints:
+                        attachPoints.points = null;
+                        break;
+                    case HediffComp_GiveHediffsInRange giveHediffs:
+                        giveHediffs.mote = null;
+                        break;
+                    case HediffComp_Link link:
+                        link.mote = null;
+                        break;
+                }
+                return copy;
+            });
         }
 
         public static string GetFullName(this Pawn pawn)

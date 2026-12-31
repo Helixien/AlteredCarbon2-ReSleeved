@@ -8,7 +8,6 @@ namespace PawnSnapshot
     {
         private static NeedDef Intimacy => DefDatabase<NeedDef>.GetNamedSilentFail("SEX_Intimacy");
         private float level = -1f;
-        private int canLovinTick = -1;
         public bool HasLevel => level >= 0f;
         public List<Rejection> rejections;
 
@@ -35,18 +34,9 @@ namespace PawnSnapshot
             if (pawn.Dead)
                 return;
 
-            canLovinTick = pawn.mindState?.canLovinTick > Find.TickManager.TicksGame ? pawn.mindState.canLovinTick : -1;
             if (Intimacy is NeedDef def && pawn.needs?.TryGetNeed(def) is Need need)
             {
                 level = need.CurLevel;
-            }
-        }
-
-        public void RestoreCooldown(Pawn pawn)
-        {
-            if (!pawn.Dead && pawn.mindState != null && canLovinTick > Find.TickManager.TicksGame)
-            {
-                pawn.mindState.canLovinTick = canLovinTick;
             }
         }
 
@@ -55,7 +45,6 @@ namespace PawnSnapshot
             if (pawn.Dead)
                 return;
 
-            RestoreCooldown(pawn);
             if (HasLevel)
                 RestoreLevel(pawn);
         }
@@ -89,7 +78,6 @@ namespace PawnSnapshot
         {
             var source = (IntimacyCompatibilityEntry)other;
             level = source.level;
-            canLovinTick = source.canLovinTick;
             rejections = source.rejections?.ConvertAll(r => new Rejection
             {
                 partner = r.partner,
@@ -118,7 +106,6 @@ namespace PawnSnapshot
         {
             base.ExposeData();
             Scribe_Values.Look(ref level, "level", -1f);
-            Scribe_Values.Look(ref canLovinTick, "canLovinTick", -1);
             Scribe_Collections.Look(ref rejections, "rejections", LookMode.Deep);
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
                 RemoveStaleReferences();

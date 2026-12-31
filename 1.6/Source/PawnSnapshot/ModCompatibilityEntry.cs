@@ -22,6 +22,12 @@ namespace PawnSnapshot
         public virtual void FetchBodyData(Pawn pawn) { }
         public virtual void SetBodyData(Pawn pawn) { }
 
+        // For data that's lost, or cleared by its mod, when the pawn dies. CaptureLostOnDeath is called right before the death.
+        // FetchData can still be called for the corpse afterwards, and should then keep this data as it was.
+        // CopyLostOnDeath takes it from another snapshot of the same mind.
+        public virtual void CaptureLostOnDeath(Pawn pawn) { }
+        public virtual void CopyLostOnDeath(ModCompatibilityEntry other) { }
+
         // Called before the snapshot is saved or restored onto a pawn. Entries that store references to objects that can
         // be deleted or discarded, such as pawns, should remove the ones that are no longer part of the game here.
         public virtual void RemoveStaleReferences() { }

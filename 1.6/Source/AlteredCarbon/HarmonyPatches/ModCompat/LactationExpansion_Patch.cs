@@ -92,22 +92,14 @@ namespace AlteredCarbon
         }
 
         [HarmonyPostfix]
-        [HarmonyPatch(typeof(Building_SleeveGestator), nameof(Building_SleeveGestator.PutCorpseForRepurposing))]
-        private static void RebindLactation(Building_SleeveGestator __instance)
+        [HarmonyPatch(typeof(AC_Utils), nameof(AC_Utils.ClonePawn))]
+        private static void RebindLactation(Pawn __result)
         {
-            var pawn = __instance.InnerPawn;
-            if (pawn?.health.hediffSet.GetFirstHediffOfDef(HediffDefOf.Lactating) is not HediffWithComps lactating
-                || lactating.comps?.Any(comp => comp.parent != lactating && comp.GetType() == LactationExpansion.ProductionType) != true)
-                return;
-
-            lactating.comps = lactating.comps.ConvertAll(comp =>
-            {
-                var copy = comp.Clone();
-                copy.parent = lactating;
-                if (copy.GetType() == LactationExpansion.ProductionType)
-                    LactationExpansion.ProductionType.GetField("parentFoodNeed")?.SetValue(copy, pawn.needs?.food);
-                return copy;
-            });
+            // The cloned comp still points to the food need of the original pawn.
+            var production = (__result.health.hediffSet.GetFirstHediffOfDef(HediffDefOf.Lactating) as HediffWithComps)
+                ?.comps?.Find(static comp => comp.GetType() == LactationExpansion.ProductionType);
+            if (production != null)
+                LactationExpansion.ProductionType.GetField("parentFoodNeed")?.SetValue(production, __result.needs?.food);
         }
 
         [HarmonyPostfix]

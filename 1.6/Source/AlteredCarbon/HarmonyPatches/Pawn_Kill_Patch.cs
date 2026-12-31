@@ -12,11 +12,17 @@ namespace AlteredCarbon
         public static Pawn pawnWithStackBeingKilled;
         public static void Prefix(Pawn __instance, DamageInfo? dinfo, Hediff exactCulprit = null)
         {
-            // Before Kill despawns the pawn, which can make RJW take its Hero status. A pawn that's already dead
-            // keeps the status recorded when it died.
+            // A pawn that's already dead keeps what was stored when it died.
             if (!__instance.Dead)
             {
-                RJWHeroStatus.Record(__instance);
+                if (__instance.HasRemoteStack(out var remoteStack) && remoteStack.Needlecasted)
+                {
+                    remoteStack.Source.NeuralData.CaptureLostOnDeath(__instance);
+                }
+                if (__instance.HasNeuralStack(out var ownStack))
+                {
+                    ownStack.CaptureLostOnDeath();
+                }
             }
             if (__instance.HasStackInsideOrOutside() || __instance.IsEmptySleeve())
             {

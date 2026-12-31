@@ -30,8 +30,36 @@ namespace PawnSnapshot
 
         public override void FetchData(Pawn pawn)
         {
+            var previous = rjwData;
             rjwData = GetRjwData(pawn);
+            if (pawn.Dead)
+                CopyHeroStatus(previous);
             FetchFeelingBroken(pawn);
+        }
+
+        // RJW takes Hero from a dead pawn as soon as its permissions are next updated, which can happen while the pawn is
+        // still being killed.
+        public override void CaptureLostOnDeath(Pawn pawn)
+        {
+            var current = GetRjwData(pawn);
+            // Nothing is stored yet if RJW was added to an existing save.
+            rjwData ??= current;
+            CopyHeroStatus(current);
+        }
+
+        public override void CopyLostOnDeath(ModCompatibilityEntry other)
+        {
+            CopyHeroStatus(((RimJobWorldCompatibilityEntry)other).rjwData);
+        }
+
+        private void CopyHeroStatus(RJWData source)
+        {
+            if (rjwData == null || source == null)
+                return;
+
+            rjwData.Hero = source.Hero;
+            rjwData.HeroOwner = source.HeroOwner;
+            rjwData.Ironman = source.Ironman;
         }
 
         public override void SetData(Pawn pawn, PawnRestoreOptions options)
@@ -151,16 +179,6 @@ namespace PawnSnapshot
             {
                 Log.Error("Error setting RJW data: " + e.ToString());
             }
-        }
-
-        // Replaces the captured Hero status, for example with the one a pawn had before RJW cleared it on death.
-        public void SetHeroStatus(bool hero, string heroOwner, bool ironman)
-        {
-            if (rjwData == null)
-                return;
-            rjwData.Hero = hero;
-            rjwData.HeroOwner = heroOwner;
-            rjwData.Ironman = ironman;
         }
 
         // RJW allows one Hero per owner (each player in Multiplayer), and tracks them in DesignatorsData.rjwHero
