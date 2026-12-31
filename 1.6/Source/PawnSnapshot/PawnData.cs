@@ -794,11 +794,16 @@ namespace PawnSnapshot
                 return;
             }
             pawn.creepjoiner ??= new Pawn_CreepJoinerTracker(pawn);
+            // Only needed for snapshots that don't have the form stored.
             if (pawn.kindDef is CreepJoinerFormKindDef form)
             {
                 pawn.creepjoiner.form = form;
             }
             creepJoinerData.RestoreTo(pawn.creepjoiner);
+            // The original form of such a snapshot may be lost, but rendering a creep joiner without a form throws. Use one
+            // without its own body graphics, so the pawn keeps its normal body.
+            pawn.creepjoiner.form ??= DefDatabase<CreepJoinerFormKindDef>.AllDefsListForReading
+                .FirstOrDefault(x => x.bodyTypeGraphicPaths.NullOrEmpty());
             if (options.MarkCreepJoinerDuplicated)
             {
                 pawn.creepjoiner.duplicated = true;
