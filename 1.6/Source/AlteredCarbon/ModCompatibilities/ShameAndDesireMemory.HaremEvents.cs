@@ -242,7 +242,12 @@ namespace AlteredCarbon
             if (night == null || Get<string>(night, "variant") != "PrimaeNoctis"
                 || !(bool)SD("HaremRules").GetMethod("IsSpouse").Invoke(null, new object[] { first, second }))
                 return false;
-            var wedding = night.GetType().GetMethod("AsWedding").Invoke(night, null);
+            var asWedding = night.GetType().GetMethod("AsWedding", new[] { typeof(bool) });
+            var wedding = asWedding != null
+                ? asWedding.Invoke(night, new object[] { Get<bool>(night, "called") })
+                : night.GetType().GetMethod("AsWedding", Type.EmptyTypes)?.Invoke(night, null);
+            if (wedding == null)
+                return false;
             var rules = SD("HaremWedding");
             return (bool)rules.GetMethod("CanClaim").Invoke(null, new[] { wedding })
                 && (Pawn)rules.GetMethod("Claimed").Invoke(null, new[] { RecognizedHead(), wedding }) == first;

@@ -13,21 +13,23 @@ namespace AlteredCarbon
         private enum TimerRule
         {
             Mind, Choice, Pair, Lovers, Cancel, Role, HeadPair, Covered, Stuffed, Evidence, Many,
-            Encounter, Pregnancy, Child
+            Encounter, Pregnancy, Child, Court, Outfit
         }
 
         private sealed class ThemeTimer
         {
             private readonly string[] parts;
-            private readonly int first, count;
+            private readonly int first, count, stride;
             private readonly TimerRule rule;
             private string Last => parts[parts.Length - 1];
+            private int Slot(int offset) => first + offset * stride;
 
-            private ThemeTimer(string[] parts, int first, int count, TimerRule rule)
+            private ThemeTimer(string[] parts, int first, int count, TimerRule rule, int stride = 1)
             {
                 this.parts = parts;
                 this.first = first;
                 this.count = count;
+                this.stride = stride;
                 this.rule = rule;
             }
 
@@ -47,7 +49,9 @@ namespace AlteredCarbon
 
             internal static ThemeTimer Parse(string key)
             {
-                if (!key.StartsWith("SD.Exposure.", StringComparison.Ordinal)
+                if (!key.StartsWith("SD.Core.", StringComparison.Ordinal)
+                    && !key.StartsWith("SD.Clothes.", StringComparison.Ordinal)
+                    && !key.StartsWith("SD.Exposure.", StringComparison.Ordinal)
                     && !key.StartsWith("SD.Preferences.", StringComparison.Ordinal)
                     && !key.StartsWith("SD.Infidelity.", StringComparison.Ordinal)
                     && !key.StartsWith("SD.Harem.", StringComparison.Ordinal))
@@ -67,8 +71,47 @@ namespace AlteredCarbon
                     return new ThemeTimer(p, first, count, rule);
                 }
 
+                bool Mark(string token) => int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _);
+
+                ThemeTimer Outfit(bool wearer, bool piece = false)
+                {
+                    if (length < 6 || !Number(p[3], out int shown) || shown <= 0 || !Number(last, out int watcher) || watcher <= 0)
+                        return null;
+                    if (piece ? p.Skip(4).Take(length - 5).Any(string.IsNullOrEmpty) : length != 6 || !Mark(p[4]) || shown == watcher)
+                        return null;
+                    return wearer ? new ThemeTimer(p, 3, 2, TimerRule.Outfit, length - 4)
+                        : new ThemeTimer(p, length - 1, 2, TimerRule.Outfit, 4 - length);
+                }
+
                 switch (p[1] + "." + p[2])
                 {
+                    case "Core.Approach":
+                    case "Core.PromisedDate":
+                    case "Core.HelpingHand":
+                    case "Core.OutfitWords" when length == 4:
+                    case "Preferences.CostumeLiked":
+                    case "Preferences.PlaysPart":
+                        return Match(TimerRule.Mind);
+                    case "Core.OutfitWords":
+                    case "Core.OutfitTold":
+                        return Mark(last) ? Match(TimerRule.Mind, suffix: 1) : null;
+                    case "Preferences.OutfitTold":
+                        return p[3] is "Liked" or "Noticed" ? Match(TimerRule.Mind, first: 4) : null;
+                    case "Clothes.Seen":
+                    case "Preferences.Underneath":
+                    case "Preferences.Undressed":
+                        return Outfit(wearer: false);
+                    case "Clothes.Noticed":
+                        return Outfit(wearer: true);
+                    case "Exposure.NakedPiece":
+                        return Outfit(wearer: false, piece: true);
+                    case "Core.ApproachNo":
+                    case "Infidelity.HeldBack":
+                    case "Infidelity.Stares":
+                    case "Preferences.WeddingClothes":
+                        return Match(TimerRule.Pair, 2);
+                    case "Harem.CaughtTheEye":
+                        return Match(TimerRule.Court);
                     case "Exposure.SceneShowOff":
                     case "Exposure.ShowAudienceLeft":
                     case "Exposure.SeenInPublic":
@@ -77,6 +120,7 @@ namespace AlteredCarbon
                     case "Harem.OrgyRest":
                         return Match(TimerRule.Mind);
                     case "Exposure.Defies":
+                    case "Exposure.DefiesPaid":
                     case "Exposure.Complies":
                         return Match(TimerRule.Choice);
                     case "Exposure.ManyShown":
@@ -96,6 +140,7 @@ namespace AlteredCarbon
                         return length >= 6 && p.Skip(3).Take(length - 5).All(s => s.Length > 0)
                             ? Match(TimerRule.Pair, 2, length - 2) : null;
                     case "Infidelity.CleanUp":
+                    case "Infidelity.MouthOnly":
                     case "Infidelity.MineAgain":
                     case "Infidelity.SeduceCredit":
                         return last.Length == 0 ? Match(TimerRule.Cancel, 2, 3, 1) : null;
@@ -142,8 +187,8 @@ namespace AlteredCarbon
 
             internal bool Includes(int id)
             {
-                for (int i = first; i < first + count; i++)
-                    if (parts[i] == id.ToString())
+                for (int i = 0; i < count; i++)
+                    if (parts[Slot(i)] == id.ToString())
                         return true;
                 return false;
             }
@@ -153,8 +198,9 @@ namespace AlteredCarbon
                 if (Cancel)
                     return null;
                 var mapped = (string[])parts.Clone();
-                for (int i = first; i < first + count; i++)
+                for (int index = 0; index < count; index++)
                 {
+                    int i = Slot(index);
                     int id = int.Parse(parts[i]);
                     if (transfer?.copy == true && i == first && id != transfer.source)
                         return null;
@@ -162,8 +208,9 @@ namespace AlteredCarbon
                     if (next <= 0)
                         return null;
                     mapped[i] = next.ToString();
-                    for (int j = first; j < i; j++)
-                        if (mapped[j] == mapped[i])
+                    for (int j = 0; j < index; j++)
+                        if (mapped[Slot(j)] == mapped[i]
+                            && !(rule == TimerRule.Outfit && parts[Slot(j)] == parts[i]))
                             return null;
                 }
                 try
@@ -185,7 +232,7 @@ namespace AlteredCarbon
             {
                 if (rule == TimerRule.Mind)
                     return true;
-                Pawn Person(int offset) => transfer.Resolve(int.Parse(parts[first + offset]));
+                Pawn Person(int offset) => transfer.Resolve(int.Parse(parts[Slot(offset)]));
                 var owner = Person(0);
                 if (owner == null || !PartnerAllowed(owner))
                     return false;
@@ -194,6 +241,9 @@ namespace AlteredCarbon
                     return false;
                 switch (rule)
                 {
+                    case TimerRule.Court:
+                        return !transfer.copy && RecognizedHead() is { } head
+                            && (bool)SD("HaremRules").GetMethod("IsMember").Invoke(null, new object[] { head, owner });
                     case TimerRule.Choice:
                         if (!ExposureOn || owner.Drafted || IsPrude(owner))
                             return false;

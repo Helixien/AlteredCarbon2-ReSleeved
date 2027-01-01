@@ -113,10 +113,12 @@ namespace AlteredCarbon
         {
             if (key.StartsWith("SD.Core.Joined.") || key.StartsWith("SD.Core.GuestRape."))
                 return 1;
-            if (key.StartsWith("SD.Core.Wedding.") || key.StartsWith("SD.Core.ElToroCaught.") || key.StartsWith("SD.Core.Place."))
+            if (SymmetricPair(key) || key.StartsWith("SD.Core.ElToroCaught.") || key.StartsWith("SD.Core.Place."))
                 return 2;
             return 0;
         }
+
+        private static bool SymmetricPair(string key) => key.StartsWith("SD.Core.Wedding.") || key.StartsWith("SD.Core.Kissed.");
 
         private static bool Includes(string key, int id)
         {
@@ -272,8 +274,14 @@ namespace AlteredCarbon
                     parts[i] = map(id).ToString();
             if (count == 2 && parts[last - 1] == parts[last])
                 return null;
-            if (key.StartsWith("SD.Core.Wedding.") && int.Parse(parts[last - 1]) > int.Parse(parts[last]))
-                (parts[last - 1], parts[last]) = (parts[last], parts[last - 1]);
+            if (SymmetricPair(key))
+            {
+                if (parts.Length != 5 || !int.TryParse(parts[last - 1], out int a) || !int.TryParse(parts[last], out int b)
+                    || a <= 0 || b <= 0)
+                    return null;
+                if (a > b)
+                    (parts[last - 1], parts[last]) = (parts[last], parts[last - 1]);
+            }
             return string.Join(".", parts);
         }
     }

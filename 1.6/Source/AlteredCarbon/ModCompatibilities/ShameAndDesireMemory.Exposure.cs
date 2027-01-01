@@ -17,12 +17,19 @@ namespace AlteredCarbon
 
         private sealed class Exposure : IExposable
         {
-            public float progress;
+            public static readonly Type NudityType = HasExposure
+                ? SD("Exposure.ExposureDefOf")?.Assembly.GetType("ShameAndDesire.Exposure.NudityData") : null;
+            public float progress, used = -1f, gained;
+            public int lastDay, told;
             public bool canCover = true, pending;
 
             public void ExposeData()
             {
                 Scribe_Values.Look(ref progress, "progress");
+                Scribe_Values.Look(ref used, "used", -1f);
+                Scribe_Values.Look(ref lastDay, "lastDay");
+                Scribe_Values.Look(ref gained, "gained");
+                Scribe_Values.Look(ref told, "told");
                 Scribe_Values.Look(ref canCover, "canCover", true);
                 Scribe_Values.Look(ref pending, "pending");
                 if (Scribe.mode == LoadSaveMode.LoadingVars && !HasExposure)
@@ -52,7 +59,7 @@ namespace AlteredCarbon
             return false;
         }
 
-        private void CaptureExposure(Pawn pawn, Exposure prior)
+        private void CaptureExposure(Pawn pawn, object data, Exposure prior)
         {
             if (prior != null && (prior.pending || !ExposureOn))
             {
@@ -69,6 +76,13 @@ namespace AlteredCarbon
                 canCover = history == null || Get<bool>(history, "canCover"),
                 pending = !ExposureOn
             };
+            if (ExistingTheme(data, Exposure.NudityType) is { } nudity)
+            {
+                exposure.used = Get<float>(nudity, "used");
+                exposure.lastDay = Get<int>(nudity, "lastDay");
+                exposure.gained = Get<float>(nudity, "gained");
+                exposure.told = Get<int>(nudity, "told");
+            }
         }
 
         private static void ForgetWitnesses(int id)
@@ -97,8 +111,21 @@ namespace AlteredCarbon
         private static bool IsPrude(Pawn pawn) =>
             (bool)SD("Detection.InfoHelper").GetMethod("IsPrude").Invoke(null, new object[] { pawn });
 
-        private void RestoreExposure(Pawn pawn)
+        private void RestoreExposure(Pawn pawn, object data, bool refresh = false)
         {
+            if (Exposure.NudityType is { } type && (!refresh || exposure?.pending == true || ExistingTheme(data, type) == null))
+            {
+                object incoming = null;
+                if (exposure is { used: >= 0f })
+                {
+                    incoming = Activator.CreateInstance(type);
+                    Set(incoming, "used", exposure.used);
+                    Set(incoming, "lastDay", exposure.lastDay);
+                    Set(incoming, "gained", exposure.gained);
+                    Set(incoming, "told", exposure.told);
+                }
+                ReplaceTheme(data, type, incoming);
+            }
             if (!ExposureOn)
             {
                 if (exposure != null)

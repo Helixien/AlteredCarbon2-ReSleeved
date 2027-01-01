@@ -570,7 +570,7 @@ namespace AlteredCarbon
                 memory.RestoreHarem(data, transfer, refresh);
                 if (data != null)
                 {
-                    memory.RestoreExposure(pawn);
+                    memory.RestoreExposure(pawn, data, refresh);
                     CheckPartTimers(pawn);
                 }
                 else

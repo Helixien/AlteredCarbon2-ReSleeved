@@ -140,7 +140,7 @@ namespace AlteredCarbon
             return null;
         }
 
-        private static void ReplaceTheme(object data, Type type, object replacement, Action initialize)
+        private static void ReplaceTheme(object data, Type type, object replacement, Action initialize = null)
         {
             var entries = Get<IList>(data, "themeData");
             var previous = entries.Cast<object>().ToList();
@@ -152,7 +152,7 @@ namespace AlteredCarbon
                         entries.RemoveAt(i);
                 if (replacement != null)
                     entries.Insert(slot < 0 ? entries.Count : slot, replacement);
-                initialize();
+                initialize?.Invoke();
             }
             catch
             {
@@ -184,7 +184,7 @@ namespace AlteredCarbon
                     prior = null;
             }
 
-            CaptureExposure(pawn, prior?.exposure);
+            CaptureExposure(pawn, data, prior?.exposure);
             CaptureInfidelity(pawn, data, prior?.infidelity);
             CaptureHarem(pawn, data, prior?.harem, remote != null);
             if (harem?.pending == true && active == null && prior?.active?.value is DutyGoal)
@@ -216,7 +216,7 @@ namespace AlteredCarbon
                 if (preferences?.pending == true && Preferences.Type != null)
                     RestorePreferences(data, pawn);
                 if (exposure?.pending == true && ExposureOn)
-                    RestoreExposure(pawn);
+                    RestoreExposure(pawn, data);
                 if (infidelity?.pending == true && InfidelityType != null)
                     RestoreInfidelity(data, new Transfer(owner, pawn, false, needlecast: projection));
                 if (harem?.pending == true && HaremOn)

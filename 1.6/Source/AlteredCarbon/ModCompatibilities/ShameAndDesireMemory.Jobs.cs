@@ -32,8 +32,28 @@ namespace AlteredCarbon
             job.targetA.Thing == pawn || job.targetB.Thing == pawn || job.targetC.Thing == pawn
             || job.targetQueueA?.Any(x => x.Thing == pawn) == true || job.targetQueueB?.Any(x => x.Thing == pawn) == true;
 
+        private static class OutfitCache
+        {
+            private static readonly Type Outfit = Component?.Assembly.GetType("ShameAndDesire.OutfitSeen");
+            private static readonly Type Comp = Outfit?.Assembly.GetType("ShameAndDesire.Detection.CompSD");
+            private static readonly System.Reflection.MethodInfo Module = Comp?.GetMethod("Get", Type.EmptyTypes)?.MakeGenericMethod(Outfit);
+            private static readonly System.Reflection.FieldInfo Watchers = Outfit == null ? null : AccessTools.Field(Outfit, "usedToIt");
+
+            public static void Forget(Pawn wearer, Pawn pawn)
+            {
+                if (Watchers == null || Module == null || wearer?.AllComps?.FirstOrDefault(Comp.IsInstanceOfType) is not { } comp
+                    || Module.Invoke(comp, null) is not { } module || Watchers.GetValue(module) is not HashSet<int> used)
+                    return;
+                if (wearer == pawn)
+                    used.Clear();
+                else
+                    used.Remove(pawn.thingIDNumber);
+            }
+        }
+
         private static void Stop(Pawn actor, Pawn pawn)
         {
+            OutfitCache.Forget(actor, pawn);
             var jobs = actor?.jobs;
             if (jobs == null)
                 return;
@@ -56,8 +76,11 @@ namespace AlteredCarbon
 
                 CancelThemeActions(pawn.thingIDNumber);
                 ForgetWitnesses(pawn.thingIDNumber);
-                var waiting = Get<List<(Pawn, Pawn, InteractionDef, int, bool)>>(SD("CloseActs"), "waiting");
+                var closeActs = SD("CloseActs");
+                var waiting = Get<List<(Pawn, Pawn, InteractionDef, int, bool)>>(closeActs, "waiting");
                 waiting.RemoveAll(pair => pair.Item1 == pawn || pair.Item2 == pawn);
+                if (AccessTools.Field(closeActs, "asking")?.GetValue(null) is List<(Pawn, Pawn, InteractionDef, int)> asking)
+                    asking.RemoveAll(pair => pair.Item1 == pawn || pair.Item2 == pawn);
                 CancelCourtEvents(pawn);
                 CancelInvitations(pawn);
                 CancelRemarks(pawn);

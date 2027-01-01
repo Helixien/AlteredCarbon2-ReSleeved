@@ -39,7 +39,7 @@ namespace AlteredCarbon
 
         private sealed class Taste : IExposable
         {
-            public string name;
+            public string name, favorite;
             public float value, ideal, tolerance;
             public int wish;
             public bool wished;
@@ -47,6 +47,7 @@ namespace AlteredCarbon
             public void ExposeData()
             {
                 Scribe_Values.Look(ref name, "def");
+                Scribe_Values.Look(ref favorite, "favorite");
                 Scribe_Values.Look(ref value, "value");
                 Scribe_Values.Look(ref ideal, "ideal", 0.5f);
                 Scribe_Values.Look(ref tolerance, "tolerance", 0.35f);
@@ -57,6 +58,7 @@ namespace AlteredCarbon
             public static Taste Capture(object state, Def def) => new()
             {
                 name = def.defName,
+                favorite = (PreferenceTypes.Favorite?.GetValue(state) as Def)?.defName,
                 value = Get<float>(state, "value"),
                 ideal = Get<float>(state, "ideal"),
                 tolerance = Get<float>(state, "tolerance"),
@@ -73,6 +75,8 @@ namespace AlteredCarbon
                 Set(state, "tolerance", tolerance);
                 Set(state, "wish", wish);
                 Set(state, "wished", wished);
+                if (!string.IsNullOrEmpty(favorite) && PreferenceTypes.Favorite is { } field)
+                    field.SetValue(state, GenDefDatabase.GetDefSilentFail(field.FieldType, favorite, false));
                 return state;
             }
         }
@@ -81,6 +85,7 @@ namespace AlteredCarbon
         {
             internal static readonly Type Data = SD("Preferences.PreferencesData");
             internal static readonly Type State = SD("Preferences.TasteState");
+            internal static readonly System.Reflection.FieldInfo Favorite = State?.GetField("favorite");
             internal static readonly Type Definition = SD("Preferences.TasteDef");
         }
 
