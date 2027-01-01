@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using Verse;
@@ -18,13 +19,20 @@ namespace AlteredCarbon
         {
             public static bool Prepare() => SacredLoaded();
             public static MethodBase TargetMethod() => AccessTools.Method(ShameAndDesireMemory.SD("HaremHead"), "ExposeData");
+            public static void Prefix(object __instance)
+            {
+                if (Scribe.mode != LoadSaveMode.Saving)
+                    return;
+                try { ShameAndDesireMemory.PreserveSacred(__instance); }
+                catch (Exception ex) { SacredFailure(ex); }
+            }
             public static void Postfix(object __instance) => ShameAndDesireMemory.ExposeSacred(__instance);
         }
 
         [HarmonyPatch(typeof(NeuralData), nameof(NeuralData.OverwritePawn))]
         public static class SacredTransfer
         {
-            public static bool Prepare() => SacredLoaded();
+            public static bool Prepare() => ParentTracking();
 
             public static void Prefix(NeuralData __instance, Pawn pawn, bool changeGlobalData, out int __state)
             {
@@ -35,20 +43,21 @@ namespace AlteredCarbon
                 try
                 {
                     int source = ShameAndDesireMemory.SacredSource(__instance, StoredEntry(__instance));
-                    ShameAndDesireMemory.PreserveSacred(source, pawn);
+                    if (SacredLoaded())
+                        ShameAndDesireMemory.PreserveSacred();
                     if (changeGlobalData && !AlteredCarbonManager.Instance.suppressBodyChangeRegistration)
                         __state = source;
                 }
                 catch (Exception ex) { SacredFailure(ex); }
             }
 
-            public static void Postfix(Pawn pawn, int __state)
+            public static void Postfix(NeuralData __instance, Pawn pawn, int __state)
             {
                 if (__state < 0)
                     return;
                 try
                 {
-                    ShameAndDesireMemory.MoveSacred(__state, pawn);
+                    ShameAndDesireMemory.MoveParents(__instance, __state, pawn);
                     ShameAndDesireMemory.RetrySacred(pawn);
                 }
                 catch (Exception ex) { SacredFailure(ex); }
@@ -81,7 +90,7 @@ namespace AlteredCarbon
             {
                 if (building || synthetic || pawn == null || pawn.IsDummyPawn())
                     return;
-                try { ShameAndDesireMemory.PreserveSacred(0, pawn); }
+                try { ShameAndDesireMemory.PreserveSacred(); }
                 catch (Exception ex) { SacredFailure(ex); }
             }
         }
@@ -91,6 +100,10 @@ namespace AlteredCarbon
         {
             public static bool Prepare() => SacredLoaded();
             public static MethodBase TargetMethod() => AccessTools.Method(ShameAndDesireMemory.SD("HaremHeirs"), "CheckSacredBirths");
+
+            public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions) =>
+                instructions.MethodReplacer(ShameAndDesireMemory.SD("Pregnancies").GetMethod("Children"),
+                    AccessTools.Method(typeof(ShameAndDesireMemory), nameof(ShameAndDesireMemory.SacredChildren)));
 
             public static void Prefix(object __0)
             {

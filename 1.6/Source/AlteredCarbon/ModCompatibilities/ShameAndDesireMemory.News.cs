@@ -264,6 +264,8 @@ namespace AlteredCarbon
 
         private static string RemapCooldown(string key, Func<int, int> map, Transfer transfer = null)
         {
+            if (transfer?.copy == true && SymmetricPair(key))
+                return null;
             int count = KeyPeople(key);
             if (count == 0)
                 return ThemeTimer.Parse(key)?.Remap(map, transfer);

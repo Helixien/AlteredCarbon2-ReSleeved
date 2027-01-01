@@ -43,6 +43,8 @@ namespace AlteredCarbon
 
         internal static void ExposePregnancy(Pawn pawn)
         {
+            if (HasHarem || HasInfidelity)
+                ExposeParents(pawn);
             if (!HasHarem)
                 return;
             if (Scribe.mode == LoadSaveMode.Saving)

@@ -73,14 +73,13 @@ namespace AlteredCarbon
 
                 bool Mark(string token) => int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _);
 
-                ThemeTimer Outfit(bool wearer, bool piece = false)
+                ThemeTimer Outfit(bool piece = false)
                 {
                     if (length < 6 || !Number(p[3], out int shown) || shown <= 0 || !Number(last, out int watcher) || watcher <= 0)
                         return null;
                     if (piece ? p.Skip(4).Take(length - 5).Any(string.IsNullOrEmpty) : length != 6 || !Mark(p[4]) || shown == watcher)
                         return null;
-                    return wearer ? new ThemeTimer(p, 3, 2, TimerRule.Outfit, length - 4)
-                        : new ThemeTimer(p, length - 1, 2, TimerRule.Outfit, 4 - length);
+                    return new ThemeTimer(p, length - 1, 2, TimerRule.Outfit, 4 - length);
                 }
 
                 switch (p[1] + "." + p[2])
@@ -98,13 +97,12 @@ namespace AlteredCarbon
                     case "Preferences.OutfitTold":
                         return p[3] is "Liked" or "Noticed" ? Match(TimerRule.Mind, first: 4) : null;
                     case "Clothes.Seen":
+                    case "Clothes.Noticed":
                     case "Preferences.Underneath":
                     case "Preferences.Undressed":
-                        return Outfit(wearer: false);
-                    case "Clothes.Noticed":
-                        return Outfit(wearer: true);
+                        return Outfit();
                     case "Exposure.NakedPiece":
-                        return Outfit(wearer: false, piece: true);
+                        return Outfit(piece: true);
                     case "Core.ApproachNo":
                     case "Infidelity.HeldBack":
                     case "Infidelity.Stares":
